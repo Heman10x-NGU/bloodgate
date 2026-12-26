@@ -1,0 +1,213 @@
+/// Request body inspection and minimal rewriting. The body is validated as strict JSON once, then
+/// top-level members are located as byte ranges so a relay can swap a value without re-encoding
+/// the rest.
+namespace gcore
+
+/// One top-level member: key bytes (inside the quotes) and the value's byte range.
+@derive(Copy)
+pub struct Member {
+    pub key_from: u64
+    pub key_to: u64
+    pub val_from: u64
+    pub val_to: u64
+    pub escaped: bool
+}
+
+pub fn is_ws(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+
+pub fn skip_ws(b: [u8], from: u64) -> u64 {
+    let i: u64 = from
+    while i < b.len() && is_ws(b[i]) { i += 1 }
+    i
+}
+
+/// `b[at]` is an opening quote of a valid string. Returns the index after its closing quote.
+pub fn skip_string(b: [u8], at: u64) -> u64 {
+    let i: u64 = at + 1
+    while i < b.len() {
+        let c = b[i]
+        if c == '\\' { i += 2 } else if c == '"' { return i + 1 } else { i += 1 }
+    }
+    b.len()
+}
+
+/// `b[at]` starts a valid JSON value. Returns the index after it.
+pub fn skip_json_value(b: [u8], at: u64) -> u64 {
+    let n = b.len()
+    if at >= n { return n }
+    let c = b[at]
+    if c == '"' { return skip_string(b, at) }
+    if c == '{' || c == '[' {
+        let depth: u64 = 0
+        let i: u64 = at
+        while i < n {
+            let d = b[i]
+            if d == '"' {
+                i = skip_string(b, i)
+                continue
+            }
+            if d == '{' || d == '[' { depth += 1 }
+            if d == '}' || d == ']' {
+                depth -= 1
+                if depth == 0 { return i + 1 }
+            }
+            i += 1
+        }
+        return n
+    }
+    let i: u64 = at
+    while i < n {
+        let d = b[i]
+        if d == ',' || d == '}' || d == ']' || is_ws(d) { break }
+        i += 1
+    }
+    i
+}
+
+/// Whether `b` is exactly one strict JSON value with optional surrounding whitespace.
+pub fn valid_json(b: [u8]) -> bool {
+    try {
+        let c = std.json.Cursor.new(b)
+        c.skip_value()?
+        skip_ws(b, c.offset()) == b.len()
+    } catch { std.json.Bad { .. } => false }
+}
+
+/// The top-level members of the JSON object `b`, which must already be valid JSON.
+/// `.None` when `b` is not an object.
+pub fn members(b: [u8]) -> Option<Vec<Member>> {
+    let i = skip_ws(b, 0)
+    if i >= b.len() || b[i] != '{' { return .None }
+    let out: Vec<Member> = []
+    let at = skip_ws(b, i + 1)
+    if at < b.len() && b[at] == '}' { return .Some(out) }
+    while at < b.len() {
+        if b[at] != '"' { return .None }
+        let ke = skip_string(b, at)
+        let esc = std.bytes.find_byte(b, at + 1, ke - 1, '\\') < ke - 1
+        let colon = skip_ws(b, ke)
+        if colon >= b.len() || b[colon] != ':' { return .None }
+        let vs = skip_ws(b, colon + 1)
+        let ve = skip_json_value(b, vs)
+        out.push(Member { key_from: at + 1, key_to: ke - 1, val_from: vs, val_to: ve, escaped: esc })
+        let nx = skip_ws(b, ve)
+        if nx >= b.len() { return .None }
+        if b[nx] == '}' { return .Some(out) }
+        if b[nx] != ',' { return .None }
+        at = skip_ws(b, nx + 1)
+    }
+    .None
+}
+
+pub fn key_is(b: [u8], m: Member, k: str) -> bool {
+    m.key_to - m.key_from == k.len() && std.bytes.eq(b[m.key_from..m.key_to], std.bytes.of_str(k))
+}
+
+/// What a relay needs to know about a request body.
+pub struct Inspect {
+    pub status: u16 = 0
+    pub why: str = ""
+    pub model: str = ""
+    pub model_from: u64 = 0
+    pub model_to: u64 = 0
+    pub stream: bool = false
+    pub so_from: u64 = 0
+    pub so_to: u64 = 0
+    pub include_usage: bool = false
+    pub obj_end: u64 = 0
+    pub max_tokens: u64 = 0
+}
+
+priv const DUP_KEYS: [str; 5] = ["model", "stream", "stream_options", "max_tokens", "max_completion_tokens"]
+
+/// Inspects a JSON request body. `status` is 0 when the body is acceptable.
+pub fn inspect(b: [u8]) -> Inspect {
+    let r = Inspect {}
+    if !valid_json(b) {
+        r.status = 400
+        r.why = "request body is not valid JSON"
+        return r
+    }
+    let .Some(ms) = members(b) else {
+        r.status = 400
+        r.why = "request body must be a JSON object"
+        return r
+    }
+    let seen: [u64; 5] = [0, 0, 0, 0, 0]
+    for m in ms {
+        if m.escaped {
+            r.status = 400
+            r.why = "top-level keys must not use escapes"
+            return r
+        }
+        for k in 0..5 {
+            if key_is(b, m, DUP_KEYS[k]) {
+                seen[k] += 1
+                if seen[k] > 1 {
+                    r.status = 400
+                    r.why = "duplicate top-level field `${DUP_KEYS[k]}`"
+                    return r
+                }
+            }
+        }
+        if key_is(b, m, "model") {
+            let c = std.json.Cursor.new(b[m.val_from..m.val_to])
+            r.model = c.as_str() ?? ""
+            r.model_from = m.val_from
+            r.model_to = m.val_to
+        } else if key_is(b, m, "stream") {
+            let c = std.json.Cursor.new(b[m.val_from..m.val_to])
+            r.stream = c.as_bool() ?? false
+        } else if key_is(b, m, "stream_options") {
+            r.so_from = m.val_from
+            r.so_to = m.val_to
+            let c = std.json.Cursor.new(b[m.val_from..m.val_to])
+            r.include_usage = (try { c.opt_bool("include_usage")? } catch { std.json.Bad { .. } => .None }) ?? false
+        } else if key_is(b, m, "max_tokens") || key_is(b, m, "max_completion_tokens") {
+            let c = std.json.Cursor.new(b[m.val_from..m.val_to])
+            r.max_tokens = c.as_u64() ?? 0
+        }
+    }
+    if r.model.is_empty() {
+        r.status = 400
+        r.why = "missing `model`"
+        return r
+    }
+    // The object's closing brace.
+    let e: u64 = b.len()
+    while e > 0 && b[e - 1] != '}' { e -= 1 }
+    r.obj_end = e - 1
+    r
+}
+
+/// Appends `s` as a JSON string.
+pub fn push_json_str(mut out: std.bytes.Bytes, s: str) {
+    std.json.push_str_with(mut out, s, std.json.PutStrOptions {})
+}
+
+/// Writes `b` to `out` with `model` replaced, and, when `add_usage`, `stream_options` set to ask
+/// for a usage event.
+pub fn rewrite_relay(b: [u8], ins: Inspect, model: str, add_usage: bool, mut out: std.bytes.Bytes) {
+    let has_so = ins.so_to > ins.so_from
+    if add_usage && has_so && ins.so_from < ins.model_from {
+        out.push_bytes(b[0..ins.so_from])
+        out.push_str("{\"include_usage\":true}")
+        out.push_bytes(b[ins.so_to..ins.model_from])
+        push_json_str(mut out, model)
+        out.push_bytes(b[ins.model_to..])
+        return
+    }
+    out.push_bytes(b[0..ins.model_from])
+    push_json_str(mut out, model)
+    if add_usage && has_so {
+        out.push_bytes(b[ins.model_to..ins.so_from])
+        out.push_str("{\"include_usage\":true}")
+        out.push_bytes(b[ins.so_to..])
+    } else if add_usage {
+        out.push_bytes(b[ins.model_to..ins.obj_end])
+        out.push_str(",\"stream_options\":{\"include_usage\":true}")
+        out.push_bytes(b[ins.obj_end..])
+    } else {
+        out.push_bytes(b[ins.model_to..])
+    }
+}

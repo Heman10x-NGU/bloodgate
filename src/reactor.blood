@@ -1,0 +1,793 @@
+/// The event loop: one thread, one poller, many client slots. Reactors share nothing but the
+/// atomics in `State`.
+namespace bloodgate
+
+pub const K_LISTEN: u64 = 0
+pub const K_CLIENT: u64 = 1
+pub const K_UP: u64 = 2
+pub const K_IDLE: u64 = 3
+
+pub const C_FREE: u8 = 0
+pub const C_HEAD: u8 = 1
+pub const C_BODY: u8 = 2
+pub const C_WAIT: u8 = 3
+pub const C_RELAY: u8 = 4
+pub const C_CLOSING: u8 = 5
+
+pub const U_NONE: u8 = 0
+pub const U_CONNECT: u8 = 1
+pub const U_SHAKE: u8 = 2
+pub const U_SEND: u8 = 3
+pub const U_HEAD: u8 = 4
+pub const U_BODY: u8 = 5
+
+pub const EP_NONE: u8 = 0
+pub const EP_CHAT: u8 = 1
+pub const EP_MESSAGES: u8 = 2
+pub const EP_EMBED: u8 = 3
+pub const EP_RESPONSES: u8 = 4
+
+pub const IR: u8 = 1
+pub const IW: u8 = 2
+
+pub const SECOND: u64 = 1_000_000_000
+pub const HEAD_TIMEOUT: u64 = 10_000_000_000
+pub const KEEPALIVE_TIMEOUT: u64 = 120_000_000_000
+pub const BODY_TIMEOUT: u64 = 60_000_000_000
+pub const CONNECT_TIMEOUT: u64 = 5_000_000_000
+pub const SILENCE_TIMEOUT: u64 = 120_000_000_000
+pub const IDLE_POOL_TTL: u64 = 50_000_000_000
+pub const IDLE_POOL_MAX: u64 = 512
+/// How long a closing client may take to read the rest of its reply.
+pub const CLOSE_TIMEOUT: u64 = 5_000_000_000
+/// A free slot keeps a buffer up to this size and replaces a bigger one.
+pub const BUF_KEEP: u64 = 65_536
+/// Stop reading the upstream above this much unsent client data, resume below the low mark.
+pub const TX_HIGH: u64 = 1_048_576
+pub const TX_LOW: u64 = 262_144
+pub const CRX_CAP: u64 = 98_304
+pub const MAX_RESPONSE: u64 = 67_108_864
+
+pub fn tok(kind: u64, gen: u32, idx: u64) -> u64 {
+    (kind << 62) | ((gen.to_u64() & 0x3fff_ffff) << 32) | (idx & 0xffff_ffff)
+}
+pub fn tok_kind(t: u64) -> u64 { t >> 62 }
+pub fn tok_gen(t: u64) -> u32 { ((t >> 32) & 0x3fff_ffff).to_u32() }
+pub fn tok_idx(t: u64) -> u64 { t & 0xffff_ffff }
+
+/// One client connection and the upstream exchange it is waiting on.
+pub struct Slot {
+    pub gen: u32
+    pub cfd: i32
+    pub cstate: u8
+    pub cint: u8
+    pub crx: std.bytes.Bytes
+    pub ctx: std.bytes.Bytes
+    pub head: gcore.ReqHead
+    pub body: std.bytes.Bytes
+    pub chunk: gcore.Chunked
+    pub cdeadline: u64
+    pub close_after: bool
+    pub ep: u8
+    pub key: i64
+    pub group: u64
+    pub ins: gcore.Inspect
+    pub plan: Vec<u64>
+    pub at: u64
+    pub dep: u64
+    pub started: u64
+    pub inflight: u64
+    pub ufd: i32
+    pub ustate: u8
+    pub uint: u8
+    pub utls: bool
+    pub uhost: u64
+    pub ugen: u32
+    pub ufresh: bool
+    pub uretried: bool
+    pub utx: std.bytes.Bytes
+    pub utx_at: u64
+    pub urx: std.bytes.Bytes
+    pub uhead: gcore.RespHead
+    pub have_head: bool
+    pub uchunk: gcore.Chunked
+    pub ulen_left: u64
+    pub body_done: bool
+    pub dec: std.bytes.Bytes
+    pub committed: bool
+    pub paused: bool
+    pub udeadline: u64
+    pub usage: gcore.Usage
+    pub out_bytes: u64
+    pub got_reply_byte: bool
+    pub last_status: u16
+    pub last_retry: u64
+    pub last_why: str
+    pub fallbacks_used: u64
+    /// X_NONE for a relay, X_A2O when a chat request goes to an Anthropic deployment.
+    pub xmode: u8
+    pub xs: gcore.A2O
+}
+
+pub const X_NONE: u8 = 0
+pub const X_A2O: u8 = 1
+
+pub fn Slot.fresh() -> Slot {
+    Slot {
+        gen: 0, cfd: -1, cstate: C_FREE, cint: 0,
+        crx: std.bytes.Bytes.with_capacity(2048), ctx: std.bytes.Bytes.with_capacity(2048),
+        head: gcore.ReqHead {}, body: std.bytes.Bytes.with_capacity(1024), chunk: gcore.Chunked.new(),
+        cdeadline: 0, close_after: false, ep: EP_NONE, key: -2, group: 0, ins: gcore.Inspect {},
+        plan: [], at: 0, dep: 0, started: 0, inflight: 0,
+        ufd: -1, ustate: U_NONE, uint: 0, utls: false, uhost: 0, ugen: 0, ufresh: false, uretried: false,
+        utx: std.bytes.Bytes.with_capacity(1024), utx_at: 0, urx: std.bytes.Bytes.with_capacity(2048),
+        uhead: gcore.RespHead {}, have_head: false, uchunk: gcore.Chunked.new(), ulen_left: 0, body_done: false,
+        dec: std.bytes.Bytes.with_capacity(2048), committed: false, paused: false, udeadline: 0,
+        usage: gcore.Usage {}, out_bytes: 0, got_reply_byte: false, last_status: 0, last_retry: 0, last_why: "",
+        fallbacks_used: 0, xmode: X_NONE, xs: gcore.A2O {},
+    }
+}
+
+@derive(Copy)
+pub struct Idle {
+    pub fd: i32
+    pub host: u64
+    pub tls: bool
+    pub since: u64
+    pub gen: u32
+    pub live: bool
+}
+
+/// One reactor's private state.
+pub struct Rx {
+    pub slots: Vec<Slot>
+    pub free: Vec<u64>
+    pub links: Vec<Link>
+    pub idle: Vec<Idle>
+    pub ilinks: Vec<Link>
+    pub ifree: Vec<u64>
+    pub clients: Vec<tls.Client>
+    pub client_host: Vec<u64>
+    pub poll: std.sys.Poller
+    pub lfd: i32
+    pub listening: bool
+    pub accept_resume: u64
+    pub now: u64
+    pub seed: u64
+    pub turn: u64
+    pub active: u64
+    /// Shared read buffer: see `plain_recv`.
+    pub scratch: std.bytes.Bytes
+}
+
+/// Sets the poll interest of raw `fd` from `cur` to `want` (IR/IW bits). Returns the new bits.
+pub fn set_interest(mut p: std.sys.Poller, fd: i32, token: u64, cur: u8, want: u8) -> u8 needs { std.sys.Poll } {
+    if fd < 0 { return 0 }
+    if want == 0 {
+        if cur != 0 { std.sys.Poll.deregister(mut p, fd) ?? () }
+        return 0
+    }
+    let i = if (want & IR) != 0 && (want & IW) != 0 {
+        std.sys.Interest.of(.Readable).with(.Writable)
+    } else if (want & IW) != 0 {
+        std.sys.Interest.of(.Writable)
+    } else {
+        std.sys.Interest.of(.Readable)
+    }
+    let t = std.sys.Token { raw: token }
+    let ok = if cur == 0 {
+        try { std.sys.Poll.register(mut p, fd, t, i)?; true } catch { std.sys.IoError { .. } => try { std.sys.Poll.modify(mut p, fd, t, i)?; true } catch { std.sys.IoError { .. } => false } }
+    } else {
+        try { std.sys.Poll.modify(mut p, fd, t, i)?; true } catch { std.sys.IoError { .. } => try { std.sys.Poll.register(mut p, fd, t, i)?; true } catch { std.sys.IoError { .. } => false } }
+    }
+    if ok { want } else { 0 }
+}
+
+/// Recomputes and applies client `i`'s poll interest.
+pub fn cupdate(mut r: Rx, i: u64) needs { std.sys.Poll } {
+    let s = r.slots[i]
+    if s.cfd < 0 { return }
+    let want: u8 = 0
+    if s.ctx.len() > 0 { want |= IW }
+    if s.cstate != C_CLOSING && s.crx.len() < CRX_CAP { want |= IR }
+    let tk = tok(K_CLIENT, s.gen, i)
+    let fd = s.cfd
+    let cur = s.cint
+    r.slots[i].cint = set_interest(mut r.poll, fd, tk, cur, want)
+}
+
+/// Writes as much queued client data as the socket takes.
+pub fn flush_client(mut r: Rx, i: u64) -> bool needs { std.sys.Net } {
+    let fd = r.slots[i].cfd
+    if fd < 0 { return false }
+    while r.slots[i].ctx.len() > 0 {
+        let io = plain_send(fd, r.slots[i].ctx, 0)
+        if io.failed { return false }
+        if io.n > 0 { r.slots[i].ctx.consume(io.n) }
+        if io.blocked || io.n == 0 { break }
+    }
+    true
+}
+
+/// Closes slot `i`: the client socket, any upstream socket, and frees the slot.
+pub fn close_slot(mut r: Rx, st: State, i: u64) needs { std.sys.Net, std.sys.Poll } {
+    if r.slots[i].cfd < 0 { return }
+    release_upstream(mut r, i, false)
+    if r.slots[i].cint != 0 { std.sys.Poll.deregister(mut r.poll, r.slots[i].cfd) ?? () }
+    close_raw(r.slots[i].cfd)
+    end_inflight(mut r, st, i)
+    if r.slots[i].cstate == C_RELAY || r.slots[i].cstate == C_WAIT { r.active -= 1 }
+    // A stream still relaying here was cut short: the client left, timed out, or a drain ended.
+    if r.slots[i].cstate == C_RELAY && r.slots[i].committed { drop_by(st.metrics[M_OPEN_STREAMS], 1) }
+    r.slots[i].cfd = -1
+    r.slots[i].cint = 0
+    r.slots[i].cstate = C_FREE
+    r.slots[i].gen = r.slots[i].gen.wrapping_add(1)
+    trim(mut r.slots[i].crx, 2048)
+    trim(mut r.slots[i].ctx, 2048)
+    trim(mut r.slots[i].body, 1024)
+    trim(mut r.slots[i].utx, 1024)
+    trim(mut r.slots[i].urx, 2048)
+    trim(mut r.slots[i].dec, 2048)
+    r.slots[i].plan.clear()
+    r.free.push(i)
+}
+
+/// Empties `b`, and gives its memory back when one large exchange grew it past BUF_KEEP, so a free
+/// slot never pins a big body or a long stream's buffer.
+priv fn trim(mut b: std.bytes.Bytes, fresh: u64) {
+    if b.cap() > BUF_KEEP { b = std.bytes.Bytes.with_capacity(fresh) } else { b.clear() }
+}
+
+pub fn end_inflight(mut r: Rx, st: State, i: u64) {
+    if r.slots[i].inflight > 0 {
+        drop_by(st.inflight_bytes, r.slots[i].inflight)
+        r.slots[i].inflight = 0
+    }
+}
+
+pub fn alloc_slot(mut r: Rx, fd: i32) -> u64 {
+    let i = r.free.pop() ?? r.slots.len()
+    if i == r.slots.len() {
+        r.slots.push(Slot.fresh())
+        r.links.push(Link.Empty)
+    }
+    r.slots[i].cfd = fd
+    r.slots[i].cstate = C_HEAD
+    r.slots[i].cint = 0
+    r.slots[i].cdeadline = r.now + KEEPALIVE_TIMEOUT
+    r.slots[i].close_after = false
+    i
+}
+
+/// Accepts every pending connection.
+pub fn on_accept(mut r: Rx, st: State) needs { std.sys.Net, std.sys.Poll } {
+    while true {
+        let l = std.os.from_raw(r.lfd)
+        let got: Result<std.os.Fd, bool> = try { .Ok(std.sys.Net.accept_nonblocking(l)?) } catch {
+            std.sys.IoError { kind, path: _ } => .Err(kind is .WouldBlock),
+        }
+        let _ = std.os.into_raw(move l)
+        match move got {
+            .Ok(c) => {
+                let fd = std.os.into_raw(move c)
+                if is_draining(st) {
+                    close_raw(fd)
+                    continue
+                }
+                let i = alloc_slot(mut r, fd)
+                cupdate(mut r, i)
+            },
+            .Err(would_block) => {
+                if !would_block {
+                    // Out of descriptors or similar: stop listening briefly instead of spinning.
+                    std.sys.Poll.deregister(mut r.poll, r.lfd) ?? ()
+                    r.listening = false
+                    r.accept_resume = r.now + 100_000_000
+                }
+                break
+            },
+        }
+    }
+}
+
+/// Handles readiness on client `i`.
+pub fn on_client(mut r: Rx, rt: Rt, st: State, log: std.sync.Channel<str>, i: u64, ev: std.sys.PollEvent) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    if ev.writable {
+        if !flush_client(mut r, i) {
+            client_gone(mut r, rt, st, log, i)
+            return
+        }
+        after_flush(mut r, rt, st, log, i)
+        if r.slots[i].cfd < 0 { return }
+    }
+    if ev.readable || ev.hangup || ev.error {
+        if r.slots[i].crx.len() < CRX_CAP {
+            let room = CRX_CAP - r.slots[i].crx.len()
+            let io = plain_recv(r.slots[i].cfd, mut r.slots[i].crx, mut r.scratch, room)
+            if io.failed || io.ended {
+                client_gone(mut r, rt, st, log, i)
+                return
+            }
+            if io.n > 0 && (r.slots[i].cstate == C_HEAD || r.slots[i].cstate == C_BODY) {
+                advance_client(mut r, rt, st, log, i)
+            }
+        } else if ev.hangup || ev.error {
+            client_gone(mut r, rt, st, log, i)
+            return
+        }
+    }
+    if r.slots[i].cfd >= 0 { cupdate(mut r, i) }
+}
+
+/// The client went away. An exchange in progress is abandoned at once.
+pub fn client_gone(mut r: Rx, rt: Rt, st: State, log: std.sync.Channel<str>, i: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let cs = r.slots[i].cstate
+    if cs == C_WAIT || cs == C_RELAY {
+        metric(st, M_CLIENT_GONE, 1)
+        if r.slots[i].ufd >= 0 || r.slots[i].out_bytes > 0 { record_spend(mut r, rt, st, log, i, 499) }
+    }
+    close_slot(mut r, st, i)
+}
+
+/// After client data drained: finish a close, or resume a paused upstream.
+pub fn after_flush(mut r: Rx, rt: Rt, st: State, log: std.sync.Channel<str>, i: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    if r.slots[i].ctx.len() == 0 && r.slots[i].cstate == C_CLOSING {
+        close_slot(mut r, st, i)
+        return
+    }
+    if r.slots[i].paused && r.slots[i].ctx.len() < TX_LOW {
+        r.slots[i].paused = false
+        uupdate(mut r, i)
+        // Decrypted bytes may already sit inside the TLS object: read on until blocked.
+        read_up(mut r, rt, st, log, i)
+    }
+}
+
+/// Runs the client state machine as far as the buffered bytes allow.
+pub fn advance_client(mut r: Rx, rt: Rt, st: State, log: std.sync.Channel<str>, i: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    while r.slots[i].cfd >= 0 {
+        let cs = r.slots[i].cstate
+        if cs == C_HEAD {
+            if r.slots[i].crx.len() == 0 { return }
+            let parsed = gcore.parse_request(r.slots[i].crx.view_of())
+            match parsed {
+                .Partial => {
+                    if r.slots[i].cdeadline > r.now + HEAD_TIMEOUT { r.slots[i].cdeadline = r.now + HEAD_TIMEOUT }
+                    return
+                },
+                .Bad { status, why } => {
+                    r.slots[i].close_after = true
+                    reply_error(mut r, rt, st, i, status, why, 0)
+                    return
+                },
+                .Done { head } => {
+                    r.slots[i].crx.consume(head.head_len)
+                    r.slots[i].close_after = head.close
+                    r.slots[i].head = head
+                    on_head(mut r, rt, st, log, i)
+                },
+            }
+        } else if cs == C_BODY {
+            if !read_body(mut r, rt, st, i) { return }
+            if r.slots[i].cstate == C_BODY { on_body(mut r, rt, st, log, i) }
+        } else {
+            return
+        }
+    }
+}
+
+/// Moves body bytes from the receive buffer. True when the body is complete (or rejected).
+pub fn read_body(mut r: Rx, rt: Rt, st: State, i: u64) -> bool needs { std.sys.Net, std.sys.Poll } {
+    if r.slots[i].head.chunked {
+        let c = r.slots[i].chunk
+        let fed = c.feed(r.slots[i].crx.view_of(), 0, mut r.slots[i].body, rt.max_body)
+        r.slots[i].chunk = c
+        match fed {
+            .More => {
+                r.slots[i].crx.clear()
+                false
+            },
+            .Done { used } => {
+                r.slots[i].crx.consume(used)
+                true
+            },
+            .Bad { why } => {
+                r.slots[i].close_after = true
+                let status: u16 = if why == "body too large" { 413 } else { 400 }
+                reply_error(mut r, rt, st, i, status, why, 0)
+                true
+            },
+        }
+    } else {
+        let want = r.slots[i].head.length - r.slots[i].body.len()
+        let take = std.num.min(want, r.slots[i].crx.len())
+        if take > 0 {
+            let s = r.slots[i]
+            let part = std.slice.to_vec(s.crx.view_range(0, take))
+            r.slots[i].body.push_bytes(part)
+            r.slots[i].crx.consume(take)
+        }
+        r.slots[i].body.len() == r.slots[i].head.length
+    }
+}
+
+priv fn endpoint_of(p: str) -> u8 {
+    if p == "/v1/chat/completions" || p == "/chat/completions" || p == "/openai/v1/chat/completions" { return EP_CHAT }
+    if p == "/v1/messages" || p == "/messages" { return EP_MESSAGES }
+    if p == "/v1/embeddings" || p == "/embeddings" { return EP_EMBED }
+    if p == "/v1/responses" || p == "/responses" { return EP_RESPONSES }
+    EP_NONE
+}
+
+/// Authenticates `presented`: -1 for the master key, a key index, or -2 when unknown.
+pub fn auth_key(rt: Rt, presented: str) -> i64 {
+    if presented.is_empty() { return -2 }
+    let h = std.crypto.sha256(std.bytes.of_str(presented))
+    if rt.has_master && std.crypto.ct_eq(h, rt.master) { return -1 }
+    match gcore.find_hash(rt.cfg.key_hashes, h) {
+        .Some(k) => k.to_i64(),
+        .None => -2,
+    }
+}
+
+/// A complete request head arrived.
+pub fn on_head(mut r: Rx, rt: Rt, st: State, log: std.sync.Channel<str>, i: u64) needs { std.sys.Net, std.sys.Poll } {
+    let method = r.slots[i].head.method.clone()
+    let path = r.slots[i].head.path.clone()
+    let ep = endpoint_of(path)
+    r.slots[i].ep = ep
+    if method == "GET" || method == "HEAD" {
+        on_get(mut r, rt, st, i, path)
+        return
+    }
+    if method != "POST" {
+        r.slots[i].close_after = true
+        reply_error(mut r, rt, st, i, 405, "method not allowed", 0)
+        return
+    }
+    let admin = path == "/admin/drain"
+    if ep == EP_NONE && !admin {
+        reply_error(mut r, rt, st, i, 404, "unknown path", 0)
+        r.slots[i].close_after = true
+        return
+    }
+    let key = auth_key(rt, r.slots[i].head.auth)
+    if key == -2 {
+        r.slots[i].close_after = true
+        reply_error(mut r, rt, st, i, 401, "missing or unknown API key", 0)
+        return
+    }
+    if admin && key != -1 {
+        r.slots[i].close_after = true
+        reply_error(mut r, rt, st, i, 403, "the master key is required", 0)
+        return
+    }
+    r.slots[i].key = key
+    if r.slots[i].head.encoded {
+        r.slots[i].close_after = true
+        reply_error(mut r, rt, st, i, 415, "compressed request bodies are not supported", 0)
+        return
+    }
+    let declared = if r.slots[i].head.has_length { r.slots[i].head.length } else { 0 }
+    if declared > rt.max_body {
+        r.slots[i].close_after = true
+        reply_error(mut r, rt, st, i, 413, "request body too large", 0)
+        return
+    }
+    let reserve = if r.slots[i].head.chunked { rt.max_body / 8 } else { declared }
+    if read(st.inflight_bytes) + reserve > rt.max_inflight {
+        r.slots[i].close_after = true
+        reply_error(mut r, rt, st, i, 503, "too many request bytes in flight", 1)
+        return
+    }
+    bump(st.inflight_bytes, reserve)
+    r.slots[i].inflight = reserve
+    if r.slots[i].head.expect_continue { r.slots[i].ctx.push_str("HTTP/1.1 100 Continue\r\n\r\n") }
+    r.slots[i].body.clear()
+    r.slots[i].chunk = gcore.Chunked.new()
+    r.slots[i].cstate = C_BODY
+    r.slots[i].cdeadline = r.now + BODY_TIMEOUT
+}
+
+/// A complete request body arrived.
+pub fn on_body(mut r: Rx, rt: Rt, st: State, log: std.sync.Channel<str>, i: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    if r.slots[i].head.path == "/admin/drain" {
+        start_drain(st)
+        reply_json(mut r, rt, st, i, 200, "{\"draining\":true}")
+        return
+    }
+    let ins = gcore.inspect(r.slots[i].body.view_of())
+    if ins.status != 0 {
+        reply_error(mut r, rt, st, i, ins.status, ins.why.clone(), 0)
+        return
+    }
+    let .Some(g) = gcore.group_of(rt.cfg, ins.model) else {
+        reply_error(mut r, rt, st, i, 404, "model `${ins.model}` is not configured", 0)
+        return
+    }
+    let key = r.slots[i].key
+    if key >= 0 {
+        let k = rt.cfg.keys[key.to_u64()]
+        if !gcore.key_allows(k, ins.model) {
+            reply_error(mut r, rt, st, i, 403, "this key may not use model `${ins.model}`", 0)
+            return
+        }
+        let ks = key_state(st, key.to_u64())
+        if k.budget_nano > 0 && read(ks.spend_nano) >= k.budget_nano {
+            reply_budget(mut r, rt, st, i)
+            return
+        }
+        if !gcore.admit_rpm(ks.rpm, r.now, k.rpm) {
+            reply_error(mut r, rt, st, i, 429, "rate limit exceeded for this key (rpm)", 1 + gcore.wait_ns(ks.rpm, r.now, 0) / SECOND)
+            return
+        }
+        if !gcore.tpm_open(ks.tpm, r.now, k.tpm) {
+            reply_error(mut r, rt, st, i, 429, "rate limit exceeded for this key (tpm)", 1 + gcore.wait_ns(ks.tpm, r.now, gcore.MINUTE_NS) / SECOND)
+            return
+        }
+    }
+    r.seed = gcore.next_rand(mut r.seed)
+    let plan = gcore.plan_attempts(rt.cfg, g, r.seed)
+    r.slots[i].group = g
+    r.slots[i].ins = ins
+    r.slots[i].plan = plan
+    r.slots[i].at = 0
+    r.slots[i].fallbacks_used = 0
+    r.slots[i].last_status = 0
+    r.slots[i].last_retry = 0
+    r.slots[i].last_why = ""
+    r.slots[i].usage = gcore.Usage {}
+    r.slots[i].out_bytes = 0
+    r.slots[i].committed = false
+    r.slots[i].started = r.now
+    r.slots[i].cstate = C_WAIT
+    r.slots[i].cdeadline = 0
+    r.active += 1
+    metric(st, M_REQUESTS, 1)
+    next_attempt(mut r, rt, st, log, i)
+}
+
+/// Writes a complete response with a JSON body and ends the exchange.
+pub fn reply_json(mut r: Rx, rt: Rt, st: State, i: u64, status: u16, body: str) needs { std.sys.Net, std.sys.Poll } {
+    reply_raw(mut r, rt, st, i, status, "application/json", std.bytes.of_str(body), "")
+}
+
+pub fn reply_raw(mut r: Rx, rt: Rt, st: State, i: u64, status: u16, ctype: str, body: [u8], extra: str) needs { std.sys.Net, std.sys.Poll } {
+    let s = r.slots[i]
+    let tx = std.bytes.Bytes.with_capacity(body.len() + 256)
+    tx.push_str("HTTP/1.1 ")
+    tx.push_u64(status.to_u64())
+    tx.push_byte(' ')
+    tx.push_str(reason(status))
+    tx.push_str("\r\nContent-Type: $ctype\r\nContent-Length: ")
+    tx.push_u64(body.len())
+    tx.push_str("\r\n")
+    tx.push_str(extra)
+    if s.close_after { tx.push_str("Connection: close\r\n") }
+    tx.push_str("\r\n")
+    if s.head.method != "HEAD" { tx.push_bytes(body) }
+    r.slots[i].ctx.push_bytes(tx)
+    end_exchange(mut r, rt, st, i)
+}
+
+/// The error body in the client's own format.
+pub fn error_body(ep: u8, status: u16, msg: str) -> str {
+    let typ = error_type(status, ep == EP_MESSAGES)
+    let b = std.bytes.Bytes.with_capacity(msg.len() + 96)
+    if ep == EP_MESSAGES {
+        b.push_str("{\"type\":\"error\",\"error\":{\"type\":\"$typ\",\"message\":")
+        gcore.push_json_str(mut b, msg)
+        b.push_str("}}")
+    } else {
+        b.push_str("{\"error\":{\"message\":")
+        gcore.push_json_str(mut b, msg)
+        b.push_str(",\"type\":\"$typ\",\"param\":null,\"code\":\"")
+        b.push_u64(status.to_u64())
+        b.push_str("\"}}")
+    }
+    b.to_str() ?? "{}"
+}
+
+pub fn error_type(status: u16, anthropic: bool) -> str {
+    if status == 400 || status == 404 || status == 405 || status == 413 || status == 415 || status == 417 || status == 431 || status == 505 || status == 501 {
+        return if status == 404 && anthropic { "not_found_error" } else if status == 413 && anthropic { "request_too_large" } else { "invalid_request_error" }
+    }
+    if status == 401 { return "authentication_error" }
+    if status == 403 { return "permission_error" }
+    if status == 429 { return "rate_limit_error" }
+    if status == 504 || status == 408 { return "timeout_error" }
+    if status == 529 { return "overloaded_error" }
+    "api_error"
+}
+
+pub fn reply_error(mut r: Rx, rt: Rt, st: State, i: u64, status: u16, msg: str, retry_after: u64) needs { std.sys.Net, std.sys.Poll } {
+    metric(st, M_ERRORS, 1)
+    let body = error_body(r.slots[i].ep, status, msg)
+    let extra: str = if retry_after > 0 { "Retry-After: $retry_after\r\n" } else { "" }
+    reply_raw(mut r, rt, st, i, status, "application/json", std.bytes.of_str(body), extra)
+}
+
+/// 429 with type `budget_exceeded`, matching LiteLLM's default.
+pub fn reply_budget(mut r: Rx, rt: Rt, st: State, i: u64) needs { std.sys.Net, std.sys.Poll } {
+    metric(st, M_ERRORS, 1)
+    let msg = "Budget has been exceeded for this key"
+    let body: str = if r.slots[i].ep == EP_MESSAGES {
+        "{\"type\":\"error\",\"error\":{\"type\":\"budget_exceeded\",\"message\":\"$msg\"}}"
+    } else {
+        "{\"error\":{\"message\":\"$msg\",\"type\":\"budget_exceeded\",\"param\":null,\"code\":\"429\"}}"
+    }
+    reply_raw(mut r, rt, st, i, 429, "application/json", std.bytes.of_str(body), "")
+}
+
+/// Ends the current exchange: the client may send its next request on this connection.
+pub fn end_exchange(mut r: Rx, rt: Rt, st: State, i: u64) needs { std.sys.Net, std.sys.Poll } {
+    let was = r.slots[i].cstate
+    if was == C_WAIT || was == C_RELAY { r.active -= 1 }
+    end_inflight(mut r, st, i)
+    r.slots[i].body.clear()
+    r.slots[i].plan.clear()
+    r.slots[i].ep = EP_NONE
+    r.slots[i].key = -2
+    r.slots[i].committed = false
+    r.slots[i].paused = false
+    if r.slots[i].close_after || is_draining(st) {
+        r.slots[i].cstate = C_CLOSING
+        r.slots[i].close_after = true
+        // A client that stops reading must not hold the slot open: tick() closes it at this time.
+        r.slots[i].cdeadline = r.now + CLOSE_TIMEOUT
+    } else {
+        r.slots[i].cstate = C_HEAD
+        r.slots[i].cdeadline = r.now + KEEPALIVE_TIMEOUT
+    }
+    if !flush_client(mut r, i) {
+        close_slot(mut r, st, i)
+        return
+    }
+    if r.slots[i].cstate == C_CLOSING && r.slots[i].ctx.len() == 0 {
+        close_slot(mut r, st, i)
+        return
+    }
+    cupdate(mut r, i)
+}
+
+pub fn reason(s: u16) -> str {
+    if s == 200 { return "OK" }
+    if s == 400 { return "Bad Request" }
+    if s == 401 { return "Unauthorized" }
+    if s == 403 { return "Forbidden" }
+    if s == 404 { return "Not Found" }
+    if s == 405 { return "Method Not Allowed" }
+    if s == 408 { return "Request Timeout" }
+    if s == 413 { return "Content Too Large" }
+    if s == 415 { return "Unsupported Media Type" }
+    if s == 417 { return "Expectation Failed" }
+    if s == 429 { return "Too Many Requests" }
+    if s == 431 { return "Request Header Fields Too Large" }
+    if s == 500 { return "Internal Server Error" }
+    if s == 501 { return "Not Implemented" }
+    if s == 502 { return "Bad Gateway" }
+    if s == 503 { return "Service Unavailable" }
+    if s == 504 { return "Gateway Timeout" }
+    if s == 505 { return "HTTP Version Not Supported" }
+    "Status"
+}
+
+/// Checks deadlines, the idle pool, and the accept pause.
+pub fn tick(mut r: Rx, rt: Rt, st: State, log: std.sync.Channel<str>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    for i in 0..r.slots.len() {
+        let cs = r.slots[i].cstate
+        if cs == C_FREE { continue }
+        let cd = r.slots[i].cdeadline
+        if (cs == C_HEAD || cs == C_BODY) && cd > 0 && r.now > cd {
+            if cs == C_BODY || r.slots[i].crx.len() > 0 {
+                r.slots[i].close_after = true
+                reply_error(mut r, rt, st, i, 408, "request timed out", 0)
+            } else {
+                close_slot(mut r, st, i)
+            }
+            continue
+        }
+        if cs == C_CLOSING && cd > 0 && r.now > cd {
+            close_slot(mut r, st, i)
+            continue
+        }
+        let ud = r.slots[i].udeadline
+        if r.slots[i].ustate != U_NONE && ud > 0 && r.now > ud {
+            up_timeout(mut r, rt, st, log, i)
+        }
+    }
+    for j in 0..r.idle.len() {
+        if r.idle[j].live && r.now > r.idle[j].since + IDLE_POOL_TTL { drop_idle(mut r, j) }
+    }
+    if !r.listening && !is_draining(st) && r.now >= r.accept_resume {
+        let iv = set_interest(mut r.poll, r.lfd, tok(K_LISTEN, 0, 0), 0, IR)
+        r.listening = iv != 0
+    }
+    if is_draining(st) && r.listening {
+        std.sys.Poll.deregister(mut r.poll, r.lfd) ?? ()
+        r.listening = false
+    }
+}
+
+/// Starts a drain: stop accepting, finish exchanges, then exit.
+pub fn start_drain(st: State) { st.draining.store(1, .Release) }
+
+/// Whether a draining reactor may exit: no exchange is in progress.
+pub fn drained(r: Rx) -> bool { r.active == 0 }
+
+/// Runs one reactor until a drain completes.
+pub fn reactor(rt: Rt, st: State, log: std.sync.Channel<str>, lfd: i32, rid: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let seedv = std.sys.Random.bytes(8) ?? [1, 2, 3, 4, 5, 6, 7, 8]
+    let seed: u64 = rid + 1
+    for b in seedv { seed = (seed << 8) | b.to_u64() }
+    let r = Rx {
+        slots: [], free: [], links: [], idle: [], ilinks: [], ifree: [], clients: [], client_host: [],
+        poll: std.sys.Poll.open()?, lfd, listening: false, accept_resume: 0, now: std.sys.Clock.now(), seed, turn: rid, active: 0,
+        scratch: std.bytes.Bytes.with_capacity(READ_CHUNK),
+    }
+    build_clients(mut r, rt)
+    let iv = set_interest(mut r.poll, lfd, tok(K_LISTEN, 0, 0), 0, IR)
+    r.listening = iv != 0
+    let ev: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
+    let last_tick: u64 = r.now
+    let drain_seen: u64 = 0
+    while true {
+        let _ = std.sys.Poll.wait(mut r.poll, mut ev, .Some(100_000_000)) ?? 0
+        r.now = std.sys.Clock.now()
+        for e in 0..ev.len() {
+            let x = ev[e]
+            let t = x.token.raw
+            let kind = tok_kind(t)
+            let idx = tok_idx(t)
+            let gen = tok_gen(t)
+            if kind == K_LISTEN {
+                if r.listening { on_accept(mut r, st) }
+            } else if kind == K_CLIENT {
+                if idx < r.slots.len() && r.slots[idx].cfd >= 0 && (r.slots[idx].gen & 0x3fff_ffff) == gen {
+                    on_client(mut r, rt, st, log, idx, x)
+                }
+            } else if kind == K_UP {
+                if idx < r.slots.len() && r.slots[idx].ufd >= 0 && (r.slots[idx].ugen & 0x3fff_ffff) == gen {
+                    on_up(mut r, rt, st, log, idx, x)
+                    // A pipelined request may have arrived while this reply was in flight.
+                    if r.slots[idx].cfd >= 0 && r.slots[idx].cstate == C_HEAD && r.slots[idx].crx.len() > 0 { advance_client(mut r, rt, st, log, idx) }
+                }
+            } else {
+                if idx < r.idle.len() && r.idle[idx].live && (r.idle[idx].gen & 0x3fff_ffff) == gen { drop_idle(mut r, idx) }
+            }
+        }
+        if r.now - last_tick >= 100_000_000 {
+            last_tick = r.now
+            tick(mut r, rt, st, log)
+            if is_draining(st) {
+                if drain_seen == 0 { drain_seen = r.now }
+                if drained(r) || r.now - drain_seen > 30 * SECOND { break }
+            }
+        }
+    }
+    for i in 0..r.slots.len() { if r.slots[i].cfd >= 0 { close_slot(mut r, st, i) } }
+    for j in 0..r.idle.len() { if r.idle[j].live { drop_idle(mut r, j) } }
+    let Rx { slots, free, links, idle, ilinks, ifree, clients, client_host, poll, lfd: _, listening: _, accept_resume: _, now: _, seed: _, turn: _, active: _, scratch: _ } = move r
+    for l in move links { close_link(move l) }
+    for l in move ilinks { close_link(move l) }
+    for c in move clients { tls.Client.close(move c) }
+    let _ = slots
+    let _ = free
+    let _ = idle
+    let _ = ifree
+    let _ = client_host
+    std.sys.Poll.close(mut poll) ?? ()
+}
+
+/// One TLS client configuration per TLS upstream host.
+priv fn build_clients(mut r: Rx, rt: Rt) {
+    for h in 0..rt.cfg.hosts.len() {
+        if !rt.cfg.hosts[h].tls { continue }
+        let roots = tls.TrustStore.from_pem(std.bytes.of_str(rt.roots_pem)) ?? tls.TrustStore.new()
+        let name = tls.ServerName.parse(rt.cfg.hosts[h].name) ?? tls.ServerName.Dns { name: rt.cfg.hosts[h].name.clone() }
+        let cfg = tls.ClientConfig { server_name: name, roots, alpn: ["http/1.1"] }
+        r.clients.push(tls.Client.from_config(move cfg))
+        r.client_host.push(h)
+    }
+}

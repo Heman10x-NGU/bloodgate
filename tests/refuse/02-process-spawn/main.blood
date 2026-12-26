@@ -1,0 +1,6 @@
+namespace refuse
+pub fn main() -> u8 needs { std.sys.Process, std.sys.Stdio } {
+    std.sys.Process.ignore_sigpipe()
+    std.sys.Stdio.eprintln("x")
+    0
+}

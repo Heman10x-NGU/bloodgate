@@ -1,0 +1,158 @@
+/// Strict HTTP/1.1 request head parser. Rejects the known request-smuggling shapes: both
+/// `Transfer-Encoding` and `Content-Length`, a repeated `Content-Length`, folded headers, a space
+/// before the colon, bare LF line ends, and any transfer coding other than `chunked`.
+namespace gcore
+
+/// Largest request head we accept, in bytes.
+pub const HEAD_MAX: u64 = 32768
+/// Most header lines we accept.
+pub const HEADERS_MAX: u64 = 100
+
+pub struct ReqHead {
+    pub method: str = ""
+    pub path: str = ""
+    pub head_len: u64 = 0
+    pub has_length: bool = false
+    pub length: u64 = 0
+    pub chunked: bool = false
+    pub expect_continue: bool = false
+    pub close: bool = false
+    pub encoded: bool = false
+    pub auth: str = ""
+    pub anthropic_version: str = ""
+    pub anthropic_beta: str = ""
+    pub openai_beta: str = ""
+    pub request_id: str = ""
+}
+
+pub enum HeadParse {
+    Partial
+    Done { head: ReqHead }
+    Bad { status: u16, why: str }
+}
+
+/// Whether `c` may appear in a header name or method (RFC 9110 `tchar`).
+pub fn is_tchar(c: u8) -> bool {
+    if c >= 'a' && c <= 'z' { return true }
+    if c >= 'A' && c <= 'Z' { return true }
+    if c >= '0' && c <= '9' { return true }
+    c == '!' || c == '#' || c == '$' || c == '%' || c == '&' || c == '\'' || c == '*' || c == '+' || c == '-' || c == '.' || c == '^' || c == '_' || c == '`' || c == '|' || c == '~'
+}
+
+/// Whether bytes `b[from..to]` equal `lit`, ignoring ASCII case.
+pub fn span_is(b: [u8], from: u64, to: u64, lit: str) -> bool {
+    if to - from != lit.len() { return false }
+    std.bytes.eq_ignore_ascii_case(b, from, to, lit)
+}
+
+/// Text of `b[from..to]`, or "" when it is not UTF-8.
+pub fn span_text(b: [u8], from: u64, to: u64) -> str {
+    std.text.from_utf8_slice(b[from..to]) ?? ""
+}
+
+/// Parses an unsigned decimal in `b[from..to]` with no sign, no spaces, and at most 18 digits.
+pub fn span_u64(b: [u8], from: u64, to: u64) -> Option<u64> {
+    if to <= from || to - from > 18 { return .None }
+    let v: u64 = 0
+    for i in from..to {
+        let c = b[i]
+        if c < '0' || c > '9' { return .None }
+        v = v * 10 + (c - '0').to_u64()
+    }
+    .Some(v)
+}
+
+/// Index of the first `\r\n\r\n` in `b[0..limit]`, or `limit` when there is none.
+pub fn find_head_end(b: [u8], limit: u64) -> u64 {
+    std.bytes.find(b, 0, limit, b"\r\n\r\n")
+}
+
+/// Parses the request head at the start of `b`.
+pub fn parse_request(b: [u8]) -> HeadParse {
+    let n = b.len()
+    let limit = std.num.min(n, HEAD_MAX)
+    let end = find_head_end(b, limit)
+    if end == limit {
+        if n >= HEAD_MAX { return .Bad { status: 431, why: "request head too large" } }
+        return .Partial
+    }
+    // A bare LF anywhere in the head is a smuggling shape.
+    for i in 0..end {
+        if b[i] == '\n' && (i == 0 || b[i - 1] != '\r') { return .Bad { status: 400, why: "bare LF in head" } }
+        if b[i] == '\r' && b[i + 1] != '\n' { return .Bad { status: 400, why: "bare CR in head" } }
+    }
+    // Request line: METHOD SP TARGET SP VERSION CRLF
+    let le = std.bytes.find(b, 0, end + 2, b"\r\n")
+    let sp1 = std.bytes.find_byte(b, 0, le, ' ')
+    if sp1 == 0 || sp1 == le { return .Bad { status: 400, why: "malformed request line" } }
+    for i in 0..sp1 { if !is_tchar(b[i]) { return .Bad { status: 400, why: "malformed method" } } }
+    let sp2 = std.bytes.find_byte(b, sp1 + 1, le, ' ')
+    if sp2 == le || sp2 == sp1 + 1 { return .Bad { status: 400, why: "malformed request line" } }
+    for i in sp1 + 1..sp2 {
+        let c = b[i]
+        if c <= ' ' || c >= 127 { return .Bad { status: 400, why: "malformed target" } }
+    }
+    let http10 = span_is(b, sp2 + 1, le, "HTTP/1.0")
+    if !http10 && !span_is(b, sp2 + 1, le, "HTTP/1.1") { return .Bad { status: 505, why: "unsupported HTTP version" } }
+    let q = std.bytes.find_byte(b, sp1 + 1, sp2, '?')
+    let h = ReqHead { method: span_text(b, 0, sp1), path: span_text(b, sp1 + 1, q), head_len: end + 4, close: http10 }
+    let count: u64 = 0
+    let te_seen = false
+    let at: u64 = le + 2
+    while at < end + 2 {
+        let c0 = b[at]
+        if c0 == ' ' || c0 == '\t' { return .Bad { status: 400, why: "folded header" } }
+        let eol = std.bytes.find(b, at, end + 2, b"\r\n")
+        count += 1
+        if count > HEADERS_MAX { return .Bad { status: 431, why: "too many headers" } }
+        let colon = std.bytes.find_byte(b, at, eol, ':')
+        if colon == eol || colon == at { return .Bad { status: 400, why: "malformed header" } }
+        for i in at..colon { if !is_tchar(b[i]) { return .Bad { status: 400, why: "malformed header name" } } }
+        let vs: u64 = colon + 1
+        while vs < eol && (b[vs] == ' ' || b[vs] == '\t') { vs += 1 }
+        let ve: u64 = eol
+        while ve > vs && (b[ve - 1] == ' ' || b[ve - 1] == '\t') { ve -= 1 }
+        for i in vs..ve {
+            let c = b[i]
+            if (c < ' ' && c != '\t') || c == 127 { return .Bad { status: 400, why: "control byte in header" } }
+        }
+        if span_is(b, at, colon, "content-length") {
+            if h.has_length { return .Bad { status: 400, why: "repeated Content-Length" } }
+            let .Some(v) = span_u64(b, vs, ve) else { return .Bad { status: 400, why: "bad Content-Length" } }
+            h.has_length = true
+            h.length = v
+        } else if span_is(b, at, colon, "transfer-encoding") {
+            if te_seen { return .Bad { status: 400, why: "repeated Transfer-Encoding" } }
+            te_seen = true
+            if !span_is(b, vs, ve, "chunked") { return .Bad { status: 501, why: "unsupported transfer coding" } }
+            h.chunked = true
+        } else if span_is(b, at, colon, "authorization") {
+            if ve - vs > 7 && span_is(b, vs, vs + 7, "bearer ") {
+                let ts: u64 = vs + 7
+                while ts < ve && b[ts] == ' ' { ts += 1 }
+                h.auth = span_text(b, ts, ve)
+            }
+        } else if span_is(b, at, colon, "x-api-key") || span_is(b, at, colon, "x-goog-api-key") {
+            if h.auth.is_empty() { h.auth = span_text(b, vs, ve) }
+        } else if span_is(b, at, colon, "expect") {
+            if !span_is(b, vs, ve, "100-continue") { return .Bad { status: 417, why: "unsupported Expect" } }
+            h.expect_continue = true
+        } else if span_is(b, at, colon, "connection") {
+            if span_is(b, vs, ve, "close") { h.close = true }
+            if span_is(b, vs, ve, "keep-alive") { h.close = false }
+        } else if span_is(b, at, colon, "content-encoding") {
+            if !span_is(b, vs, ve, "identity") { h.encoded = true }
+        } else if span_is(b, at, colon, "anthropic-version") {
+            h.anthropic_version = span_text(b, vs, ve)
+        } else if span_is(b, at, colon, "anthropic-beta") {
+            h.anthropic_beta = span_text(b, vs, ve)
+        } else if span_is(b, at, colon, "openai-beta") {
+            h.openai_beta = span_text(b, vs, ve)
+        } else if span_is(b, at, colon, "x-request-id") {
+            h.request_id = span_text(b, vs, ve)
+        }
+        at = eol + 2
+    }
+    if h.chunked && h.has_length { return .Bad { status: 400, why: "both Transfer-Encoding and Content-Length" } }
+    .Done { head: h }
+}

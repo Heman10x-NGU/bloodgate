@@ -1,0 +1,5 @@
+namespace refuse
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net } {
+    std.sys.Stdio.eprintln("control: the product caps allow this")
+    0
+}

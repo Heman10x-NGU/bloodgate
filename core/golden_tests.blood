@@ -1,0 +1,157 @@
+// Golden translation fixtures for PLAN.md section 7.2. Run with `blood test core -k golden`.
+namespace gcore
+
+priv fn c2a_of(body: str, drop: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    let o = XOpts { model: "claude-sonnet-4-5", drop_params: drop, stream: false }
+    match chat_to_anthropic(std.bytes.of_str(body), o, mut out) {
+        .Ok => out.to_str() ?? "?",
+        .Bad { why } => "BAD: $why",
+    }
+}
+
+test "golden: a plain chat becomes a messages request" {
+    let got = c2a_of("{\"model\":\"x\",\"messages\":[{\"role\":\"system\",\"content\":\"be brief\"},{\"role\":\"user\",\"content\":\"hi \\\"there\\\"\"}],\"max_tokens\":50,\"stop\":\"END\",\"user\":\"u1\"}", false)
+    assert got == "{\"model\":\"claude-sonnet-4-5\",\"max_tokens\":50,\"system\":[{\"type\":\"text\",\"text\":\"be brief\"}],\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi \\\"there\\\"\"}]}],\"stop_sequences\":[\"END\"],\"metadata\":{\"user_id\":\"u1\"}}"
+}
+
+test "golden: max_completion_tokens wins and the default is 4096" {
+    assert c2a_of("{\"messages\":[{\"role\":\"user\",\"content\":\"a\"}],\"max_tokens\":5,\"max_completion_tokens\":9}", false).contains("\"max_tokens\":9,")
+    assert c2a_of("{\"messages\":[{\"role\":\"user\",\"content\":\"a\"}]}", false).contains("\"max_tokens\":4096,")
+}
+
+test "golden: tool calls, tool results, and role merging" {
+    let body = """
+{"messages":[
+      {"role":"user","content":"weather?"},
+      {"role":"assistant","content":null,"tool_calls":[
+        {"id":"call_1","type":"function","function":{"name":"get","arguments":"{\\"city\\":\\"Oslo\\"}"}},
+        {"id":"call_2","type":"function","function":{"name":"now","arguments":""}}]},
+      {"role":"tool","tool_call_id":"call_1","content":"cold"},
+      {"role":"tool","tool_call_id":"call_2","content":[{"type":"text","text":"noon"}]},
+      {"role":"user","content":"thanks"}],
+      "tools":[{"type":"function","function":{"name":"get","description":"d","parameters":{"type":"object"}}},{"type":"function","function":{"name":"now"}}],
+      "tool_choice":"required","parallel_tool_calls":false}
+"""
+    let got = c2a_of(body, false)
+    assert got.contains("{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"get\",\"input\":{\"city\":\"Oslo\"}},{\"type\":\"tool_use\",\"id\":\"call_2\",\"name\":\"now\",\"input\":{}}]}")
+    // Both tool results and the next user text merge into one user message.
+    assert got.contains("{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":\"cold\"},{\"type\":\"tool_result\",\"tool_use_id\":\"call_2\",\"content\":[{\"type\":\"text\",\"text\":\"noon\"}]},{\"type\":\"text\",\"text\":\"thanks\"}]}")
+    assert got.contains("\"tools\":[{\"name\":\"get\",\"description\":\"d\",\"input_schema\":{\"type\":\"object\"}},{\"name\":\"now\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]")
+    assert got.contains("\"tool_choice\":{\"type\":\"any\",\"disable_parallel_tool_use\":true}")
+}
+
+test "golden: images, documents, effort, and json schema" {
+    let body = """
+{"messages":[{"role":"user","content":[
+      {"type":"text","text":"look"},
+      {"type":"image_url","image_url":{"url":"data:image/png;base64,iVBOR"}},
+      {"type":"image_url","image_url":{"url":"https://x.test/a.png"}},
+      {"type":"file","file":{"file_data":"data:application/pdf;base64,JVBER"}}]}],
+      "reasoning_effort":"high","response_format":{"type":"json_schema","json_schema":{"name":"n","schema":{"type":"object"}}},
+      "tool_choice":{"type":"function","function":{"name":"get"}}}
+"""
+    let got = c2a_of(body, false)
+    assert got.contains("{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBOR\"}}")
+    assert got.contains("{\"type\":\"image\",\"source\":{\"type\":\"url\",\"url\":\"https://x.test/a.png\"}}")
+    assert got.contains("{\"type\":\"document\",\"source\":{\"type\":\"base64\",\"media_type\":\"application/pdf\",\"data\":\"JVBER\"}}")
+    assert got.contains("\"output_config\":{\"effort\":\"high\",\"format\":{\"type\":\"json_schema\",\"schema\":{\"type\":\"object\"}}}")
+    assert got.contains("\"tool_choice\":{\"type\":\"tool\",\"name\":\"get\"}")
+}
+
+test "golden: unsupported fields are refused unless drop_params, and sampling follows drop_params" {
+    let base = "{\"messages\":[{\"role\":\"user\",\"content\":\"a\"}],\"seed\":1,\"temperature\":0.2}"
+    assert c2a_of(base, false).starts_with("BAD: `seed` is not supported")
+    let dropped = c2a_of(base, true)
+    assert !dropped.contains("seed") && !dropped.contains("temperature")
+    assert c2a_of("{\"messages\":[{\"role\":\"user\",\"content\":\"a\"}],\"n\":1,\"temperature\":0.2}", false).contains("\"temperature\":0.2")
+    assert c2a_of("{\"messages\":[{\"role\":\"user\",\"content\":\"a\"}],\"n\":3}", false).starts_with("BAD: `n`")
+    assert c2a_of("{\"messages\":[{\"role\":\"wizard\",\"content\":\"a\"}]}", false).starts_with("BAD: unknown message role")
+    assert c2a_of("{\"messages\":[{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"c\",\"function\":{\"name\":\"f\",\"arguments\":\"[1]\"}}]}]}", false).starts_with("BAD: tool call arguments")
+    assert c2a_of("[1]", false).starts_with("BAD:")
+}
+
+test "golden: an Anthropic reply becomes a chat completion" {
+    let reply = """
+{"id":"msg_1","type":"message","role":"assistant","model":"claude","content":[{"type":"thinking","thinking":"hmm","signature":"s"},{"type":"text","text":"Hi \\"you\\""},{"type":"tool_use","id":"toolu_1","name":"get","input":{"city":"Oslo"}}],"stop_reason":"tool_use","usage":{"input_tokens":5,"cache_read_input_tokens":3,"cache_creation_input_tokens":2,"output_tokens":7}}
+"""
+    let out = std.bytes.Bytes.new()
+    assert chat_reply(reply, mut out)
+    let got = out.to_str() ?? ""
+    assert got == "{\"id\":\"msg_1\",\"object\":\"chat.completion\",\"created\":99,\"model\":\"m\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Hi \\\"you\\\"\",\"reasoning_content\":\"hmm\",\"tool_calls\":[{\"id\":\"toolu_1\",\"type\":\"function\",\"function\":{\"name\":\"get\",\"arguments\":\"{\\\"city\\\":\\\"Oslo\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":7,\"total_tokens\":17,\"prompt_tokens_details\":{\"cached_tokens\":3},\"cache_creation_input_tokens\":2}}"
+}
+
+priv fn chat_reply(r: str, mut out: std.bytes.Bytes) -> bool {
+    match anthropic_reply_to_chat(std.bytes.of_str(r), "m", 99, mut out) { .Ok => true, .Bad { why: _ } => false }
+}
+
+test "golden: an Anthropic error keeps its message in OpenAI form" {
+    let out = std.bytes.Bytes.new()
+    anthropic_error_to_openai(std.bytes.of_str("{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"bad \\\"x\\\"\"}}"), 400, mut out)
+    assert (out.to_str() ?? "") == "{\"error\":{\"message\":\"bad \\\"x\\\"\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"400\"}}"
+}
+
+priv const STREAM: [str; 10] = [
+    "message_start", """
+{"type":"message_start","message":{"id":"msg_9","usage":{"input_tokens":12,"output_tokens":1}}}
+""",
+    "content_block_start", """
+{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+""",
+    "content_block_delta", """
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"He\\nllo"}}
+""",
+    "content_block_start", """
+{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_2","name":"get","input":{}}}
+""",
+    "content_block_delta", """
+{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\\"a\\":"}}
+""",
+]
+
+test "golden: an Anthropic stream becomes chat completion chunks" {
+    let s = A2O.new("m", 7, true)
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < 10 {
+        assert s.event(STREAM[i], std.bytes.of_str(STREAM[i + 1]), mut out) is .More
+        i += 2
+    }
+    let _ = s.event("ping", std.bytes.of_str("{\"type\":\"ping\"}"), mut out)
+    let _ = s.event("message_delta", std.bytes.of_str("{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":30}}"), mut out)
+    assert s.event("message_stop", std.bytes.of_str("{\"type\":\"message_stop\"}"), mut out) is .Done
+    let got = out.to_str() ?? ""
+    let p = "data: {\"id\":\"msg_9\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"m\",\"choices\":["
+    let want = std.bytes.Bytes.new()
+    want.push_str("${p}{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":null}]}\n\n")
+    want.push_str("${p}{\"index\":0,\"delta\":{\"content\":\"He\\nllo\"},\"finish_reason\":null}]}\n\n")
+    want.push_str("${p}{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"toolu_2\",\"type\":\"function\",\"function\":{\"name\":\"get\",\"arguments\":\"\"}}]},\"finish_reason\":null}]}\n\n")
+    want.push_str("${p}{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"a\\\":\"}}]},\"finish_reason\":null}]}\n\n")
+    want.push_str("${p}{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n")
+    want.push_str("${p}],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":30,\"total_tokens\":42,\"prompt_tokens_details\":{\"cached_tokens\":0},\"cache_creation_input_tokens\":0}}\n\n")
+    want.push_str("data: [DONE]\n\n")
+    assert got == (want.to_str() ?? "")
+}
+
+test "golden: a stream error event fails the stream" {
+    let s = A2O.new("m", 7, false)
+    let out = std.bytes.Bytes.new()
+    let r = s.event("error", std.bytes.of_str("{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"), mut out)
+    assert r is .Fail
+    assert out.len() == 0
+}
+
+test "golden: a content block index past the limit fails the stream" {
+    let s = A2O.new("m", 7, false)
+    let out = std.bytes.Bytes.new()
+    let ok = s.event("content_block_start", std.bytes.of_str("{\"type\":\"content_block_start\",\"index\":3,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}"), mut out)
+    assert ok is .More
+    let bad = s.event("content_block_start", std.bytes.of_str("{\"type\":\"content_block_start\",\"index\":4000000000,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}"), mut out)
+    assert bad is .Fail
+}
+
+test "golden: stop reasons map like LiteLLM" {
+    assert finish_of("end_turn") == "stop" && finish_of("stop_sequence") == "stop"
+    assert finish_of("max_tokens") == "length" && finish_of("pause_turn") == "length"
+    assert finish_of("tool_use") == "tool_calls" && finish_of("refusal") == "content_filter"
+}

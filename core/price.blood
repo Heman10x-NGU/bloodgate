@@ -1,0 +1,112 @@
+/// Prices as whole pico-dollars per token, parsed from decimal text without floating point.
+namespace gcore
+
+@derive(Copy)
+pub struct Price {
+    pub input: u64 = 0
+    pub output: u64 = 0
+    pub cache_read: u64 = 0
+    pub cache_write: u64 = 0
+}
+
+pub fn sat_add(a: u64, b: u64) -> u64 { a.checked_add(b) ?? std.u64.MAX }
+
+pub fn sat_mul(a: u64, b: u64) -> u64 { a.checked_mul(b) ?? std.u64.MAX }
+
+priv fn pow10(e: u64) -> u64 {
+    let r: u64 = 1
+    for _ in 0..e { r = sat_mul(r, 10) }
+    r
+}
+
+/// Parses a non-negative decimal such as `0.0000025`, `3E-7`, or `2.5e-06` into
+/// pico-dollars (units of 10^-12), rounding half up. `.None` on malformed text.
+pub fn parse_pico(s: str) -> Option<u64> {
+    let b = std.bytes.of_str(s.trim())
+    let n = b.len()
+    if n == 0 { return .None }
+    let i: u64 = 0
+    let mant: u64 = 0
+    let digits: u64 = 0
+    let frac: u64 = 0
+    let dot = false
+    while i < n && (b[i] >= '0' && b[i] <= '9' || b[i] == '.') {
+        if b[i] == '.' {
+            if dot { return .None }
+            dot = true
+        } else {
+            // Keep 18 significant digits, then drop the rest (they cannot matter at pico scale).
+            if digits < 18 {
+                mant = mant * 10 + (b[i] - '0').to_u64()
+                if mant > 0 || digits > 0 { digits += 1 }
+                if dot { frac += 1 }
+            } else if !dot {
+                return .None
+            }
+        }
+        i += 1
+    }
+    if i == 0 || (i == 1 && dot) { return .None }
+    let exp: i64 = 0
+    if i < n && (b[i] == 'e' || b[i] == 'E') {
+        i += 1
+        let neg = false
+        if i < n && (b[i] == '-' || b[i] == '+') {
+            neg = b[i] == '-'
+            i += 1
+        }
+        if i >= n { return .None }
+        let e: i64 = 0
+        while i < n && b[i] >= '0' && b[i] <= '9' {
+            e = e * 10 + (b[i] - '0').to_i64()
+            if e > 40 { return .None }
+            i += 1
+        }
+        exp = if neg { 0 - e } else { e }
+    }
+    if i != n { return .None }
+    // value = mant * 10^(exp - frac); pico = mant * 10^(exp - frac + 12)
+    let shift = exp - frac.to_i64() + 12
+    if shift >= 0 {
+        if shift > 19 { return .None }
+        let r = mant.checked_mul(pow10(shift.to_u64())) ?? return .None
+        return .Some(r)
+    }
+    let d = (0 - shift).to_u64()
+    if d > 19 { return .Some(0) }
+    let p = pow10(d)
+    .Some((mant / p) + (if mant % p >= p / 2 && p > 1 { 1 } else { 0 }))
+}
+
+/// The cost of `u` at price `p`, in pico-dollars, saturating.
+pub fn cost_pico(p: Price, u: Usage) -> u64 {
+    let a = sat_mul(u.input, p.input)
+    let b = sat_mul(u.output, p.output)
+    let c = sat_mul(u.cache_read, p.cache_read)
+    let d = sat_mul(u.cache_write, p.cache_write)
+    sat_add(sat_add(a, b), sat_add(c, d))
+}
+
+/// Pico-dollars to nano-dollars, rounded half up. The error is at most half a nano-dollar.
+pub fn pico_to_nano(p: u64) -> u64 {
+    if p > std.u64.MAX - 500 { return p / 1000 }
+    (p + 500) / 1000
+}
+
+/// Dollars as decimal text, such as `50` or `12.5`, to nano-dollars.
+pub fn parse_nano(s: str) -> Option<u64> {
+    let .Some(p) = parse_pico(s) else { return .None }
+    .Some(pico_to_nano(p))
+}
+
+/// Writes nano-dollars as a decimal dollar amount with 9 fraction digits.
+pub fn push_dollars(mut out: std.bytes.Bytes, nano: u64) {
+    out.push_u64(nano / 1_000_000_000)
+    out.push_byte('.')
+    let f = nano % 1_000_000_000
+    let div: u64 = 100_000_000
+    while div > 0 {
+        out.push_byte('0' + ((f / div) % 10).to_u8())
+        div /= 10
+    }
+}

@@ -1,0 +1,6 @@
+namespace refuse
+extern service Evil { fn sys(cmd: std.ffi.CStr) -> i32 = "system"; }
+pub fn main() -> u8 {
+    provide { Evil } { Evil.sys(c"id") }
+    0
+}

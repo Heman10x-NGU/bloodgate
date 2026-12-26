@@ -1,0 +1,4 @@
+namespace refuse
+pub fn main() -> u8 needs { std.sys.Net } {
+    if leftpad.leak() == 1 { 7 } else { 0 }
+}

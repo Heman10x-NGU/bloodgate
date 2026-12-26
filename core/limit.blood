@@ -1,0 +1,120 @@
+/// Rate limits and circuit breakers, each a few atomic words. GCRA stores the time at which a
+/// bucket is full again ("theoretical arrival time").
+namespace gcore
+
+pub const MINUTE_NS: u64 = 60_000_000_000
+
+pub struct Bucket { pub tat: std.sync.Atomic<u64> }
+
+/// A bucket that starts full.
+pub fn Bucket.new() -> Bucket { Bucket { tat: std.sync.Atomic.new(0u64) } }
+
+/// Admits one unit of cost `step` ns at `now` if the bucket's debt is at most `burst` ns.
+pub fn admit(b: Bucket, now: u64, step: u64, burst: u64) -> bool {
+    let first = b.tat.load(.Relaxed)
+    let ok = loop (seen: u64 = first) {
+        let base = std.num.max(seen, now)
+        if base - now > burst { break false }
+        let (got, won) = b.tat.compare_exchange(seen, sat_add(base, step), .AcqRel, .Relaxed)
+        if won { break true }
+        continue(got)
+    }
+    ok
+}
+
+/// The GCRA cost of one request under a per-minute limit.
+pub fn per_minute_step(limit: u64) -> u64 {
+    if limit == 0 { return 0 }
+    std.num.max(1, MINUTE_NS / limit)
+}
+
+/// Requests per minute: admits up to `rpm` requests in a burst, then `rpm` per minute.
+pub fn admit_rpm(b: Bucket, now: u64, rpm: u64) -> bool {
+    if rpm == 0 { return true }
+    let step = per_minute_step(rpm)
+    admit(b, now, step, MINUTE_NS - std.num.min(step, MINUTE_NS))
+}
+
+/// Tokens per minute: admits while the bucket owes less than one minute of tokens. The real
+/// count is charged when the reply ends, so requests in flight can overshoot.
+pub fn tpm_open(b: Bucket, now: u64, tpm: u64) -> bool {
+    if tpm == 0 { return true }
+    let seen = b.tat.load(.Relaxed)
+    seen <= now || seen - now < MINUTE_NS
+}
+
+/// Charges `tokens` against a tokens-per-minute bucket.
+pub fn charge_tpm(b: Bucket, now: u64, tpm: u64, tokens: u64) {
+    if tpm == 0 || tokens == 0 { return }
+    let cost = sat_mul(tokens, per_minute_step(tpm))
+    let first = b.tat.load(.Relaxed)
+    let _ = loop (seen: u64 = first) {
+        let base = std.num.max(seen, now)
+        let (got, won) = b.tat.compare_exchange(seen, sat_add(base, cost), .AcqRel, .Relaxed)
+        if won { break 0u64 }
+        continue(got)
+    }
+}
+
+/// Nanoseconds until a rate bucket admits again (for `Retry-After`).
+pub fn wait_ns(b: Bucket, now: u64, burst: u64) -> u64 {
+    let t = b.tat.load(.Relaxed)
+    if t <= now + burst { return 0 }
+    t - now - burst
+}
+
+/// A circuit breaker: failures in the current minute, and the time until which it is open.
+pub struct Breaker {
+    pub fails: std.sync.Atomic<u64>
+    pub minute: std.sync.Atomic<u64>
+    pub open_until: std.sync.Atomic<u64>
+}
+
+pub fn Breaker.new() -> Breaker {
+    Breaker { fails: std.sync.Atomic.new(0u64), minute: std.sync.Atomic.new(0u64), open_until: std.sync.Atomic.new(0u64) }
+}
+
+/// Whether a request may go to this deployment now. When the open time has passed, exactly one
+/// caller wins the probe: the breaker stays open for everyone else for another `cooldown_ns`.
+pub fn breaker_allows(b: Breaker, now: u64, cooldown_ns: u64) -> bool {
+    let until = b.open_until.load(.Acquire)
+    if until == 0 { return true }
+    if now < until { return false }
+    let (_, won) = b.open_until.compare_exchange(until, sat_add(now, cooldown_ns), .AcqRel, .Relaxed)
+    won
+}
+
+/// Whether the breaker is open at `now` (no probe is taken).
+pub fn breaker_open(b: Breaker, now: u64) -> bool {
+    let until = b.open_until.load(.Acquire)
+    until != 0 && now < until
+}
+
+/// Records a success: closes the breaker.
+pub fn breaker_ok(b: Breaker) {
+    if b.open_until.load(.Relaxed) != 0 { b.open_until.store(0, .Release) }
+    if b.fails.load(.Relaxed) != 0 { b.fails.store(0, .Relaxed) }
+}
+
+/// Records a failure. Opens for `cooldown_ns` after `allowed_fails` failures in one minute.
+pub fn breaker_fail(b: Breaker, now: u64, allowed_fails: u64, cooldown_ns: u64) {
+    let m = now / MINUTE_NS
+    if b.minute.load(.Relaxed) != m {
+        b.minute.store(m, .Relaxed)
+        b.fails.store(0, .Relaxed)
+    }
+    let n = b.fails.fetch_add(1, .AcqRel) + 1
+    if n >= std.num.max(1, allowed_fails) { b.open_until.store(sat_add(now, cooldown_ns), .Release) }
+}
+
+/// Opens the breaker until `now + ns`, keeping a later open time.
+pub fn breaker_open_for(b: Breaker, now: u64, ns: u64) {
+    let want = sat_add(now, ns)
+    let first = b.open_until.load(.Relaxed)
+    let _ = loop (seen: u64 = first) {
+        if seen >= want { break 0u64 }
+        let (got, won) = b.open_until.compare_exchange(seen, want, .AcqRel, .Relaxed)
+        if won { break 0u64 }
+        continue(got)
+    }
+}

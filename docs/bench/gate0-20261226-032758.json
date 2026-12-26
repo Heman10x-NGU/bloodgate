@@ -1,0 +1,2918 @@
+{
+ "stamp": "20261226-032758",
+ "machine": {
+  "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+  "cpus": 10,
+  "python": "3.15.0",
+  "load_avg_at_start": [
+   3.64,
+   4.15,
+   3.86
+  ]
+ },
+ "rounds": [
+  {
+   "load_avg": 4.15,
+   "stream200": {
+    "direct": {
+     "name": "direct stream c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.61465680760296,
+     "samples": 60000,
+     "p50_us": 64,
+     "p90_us": 138,
+     "p99_us": 254,
+     "p999_us": 498,
+     "ttft_p50_us": 222.416,
+     "ttft_p99_us": 709.291,
+     "quotable": true
+    },
+    "bloodgate": {
+     "name": "bloodgate stream c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.57265011216305,
+     "samples": 60000,
+     "p50_us": 94,
+     "p90_us": 231,
+     "p99_us": 550,
+     "p999_us": 1175,
+     "ttft_p50_us": 296.375,
+     "ttft_p99_us": 1348.333,
+     "cpu_s": 1.39,
+     "cpu_s_per_1k": 1.1583,
+     "peak_mem_mb": 5.28,
+     "quotable": true
+    },
+    "litellm-py1": {
+     "name": "litellm-py1 stream c200",
+     "clients": 200,
+     "ok": 417,
+     "failed": 74,
+     "rps": 57.76054105533802,
+     "samples": 20850,
+     "p50_us": 55882,
+     "p90_us": 270577,
+     "p99_us": 474730,
+     "p999_us": 531447,
+     "ttft_p50_us": 914933.792,
+     "ttft_p99_us": 4374815.917,
+     "first_error": "Post \"http://127.0.0.1:62755/v1/chat/completions\": read tcp 127.0.0.1:64836->127.0.0.1:62755: read: connection reset by peer",
+     "cpu_s": 6.77,
+     "cpu_s_per_1k": 16.235,
+     "peak_mem_mb": 908.0,
+     "quotable": false
+    },
+    "litellm-py1-pg": {
+     "name": "litellm-py1-pg stream c200",
+     "clients": 200,
+     "ok": 390,
+     "failed": 18,
+     "rps": 54.0501644798615,
+     "samples": 19500,
+     "p50_us": 66018,
+     "p90_us": 346769,
+     "p99_us": 569110,
+     "p999_us": 619808,
+     "ttft_p50_us": 1056357.708,
+     "ttft_p99_us": 4970362.792,
+     "first_error": "Post \"http://127.0.0.1:63371/v1/chat/completions\": read tcp 127.0.0.1:65195->127.0.0.1:63371: read: connection reset by peer",
+     "cpu_s": 7.09,
+     "cpu_s_per_1k": 18.1795,
+     "peak_mem_mb": 953.0,
+     "quotable": false
+    },
+    "bloodgate-vk": {
+     "name": "bloodgate-vk stream c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.58266850168337,
+     "samples": 60000,
+     "p50_us": 125,
+     "p90_us": 297,
+     "p99_us": 633,
+     "p999_us": 1227,
+     "ttft_p50_us": 366.708,
+     "ttft_p99_us": 1266.25,
+     "cpu_s": 1.56,
+     "cpu_s_per_1k": 1.3,
+     "peak_mem_mb": 5.53,
+     "quotable": true
+    }
+   },
+   "json64": {
+    "direct": {
+     "name": "direct json c64",
+     "clients": 64,
+     "ok": 583620,
+     "failed": 0,
+     "rps": 145892.71462981327,
+     "samples": 583620,
+     "p50_us": 356,
+     "p90_us": 831.666,
+     "p99_us": 1662.292,
+     "p999_us": 3016.458,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "quotable": true
+    },
+    "bloodgate": {
+     "name": "bloodgate json c64",
+     "clients": 64,
+     "ok": 218061,
+     "failed": 0,
+     "rps": 54507.568398281444,
+     "samples": 218061,
+     "p50_us": 956.75,
+     "p90_us": 1761.375,
+     "p99_us": 3587.125,
+     "p999_us": 10244.125,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "cpu_s": 4.95,
+     "cpu_s_per_1k": 0.0227,
+     "quotable": true
+    },
+    "litellm-py1": {
+     "name": "litellm-py1 json c64",
+     "clients": 64,
+     "ok": 754,
+     "failed": 0,
+     "rps": 181.1155438692088,
+     "samples": 754,
+     "p50_us": 331185.542,
+     "p90_us": 377643.458,
+     "p99_us": 911039.292,
+     "p999_us": 1045008.875,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "cpu_s": 4.18,
+     "cpu_s_per_1k": 5.5438,
+     "quotable": true
+    },
+    "litellm-py1-pg": {
+     "name": "litellm-py1-pg json c64",
+     "clients": 64,
+     "ok": 544,
+     "failed": 0,
+     "rps": 125.83554474980956,
+     "samples": 544,
+     "p50_us": 479384.791,
+     "p90_us": 544523.125,
+     "p99_us": 1262529.958,
+     "p999_us": 1384920.75,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "cpu_s": 4.34,
+     "cpu_s_per_1k": 7.9779,
+     "quotable": true
+    },
+    "bloodgate-vk": {
+     "name": "bloodgate-vk json c64",
+     "clients": 64,
+     "ok": 210792,
+     "failed": 0,
+     "rps": 52689.07194213755,
+     "samples": 210792,
+     "p50_us": 1006.666,
+     "p90_us": 1805.209,
+     "p99_us": 3144.333,
+     "p999_us": 5337.625,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "cpu_s": 5.04,
+     "cpu_s_per_1k": 0.0239,
+     "quotable": true
+    }
+   },
+   "messages200": {
+    "direct": {
+     "name": "direct messages c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.58904282182957,
+     "samples": 60000,
+     "p50_us": 79,
+     "p90_us": 158,
+     "p99_us": 315,
+     "p999_us": 776,
+     "ttft_p50_us": 252,
+     "ttft_p99_us": 950.458,
+     "quotable": true
+    },
+    "bloodgate": {
+     "name": "bloodgate messages c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.60087924629613,
+     "samples": 60000,
+     "p50_us": 110,
+     "p90_us": 252,
+     "p99_us": 563,
+     "p999_us": 1513,
+     "ttft_p50_us": 351.958,
+     "ttft_p99_us": 1529.458,
+     "cpu_s": 1.3,
+     "cpu_s_per_1k": 1.0833,
+     "peak_mem_mb": 5.92,
+     "quotable": true
+    },
+    "litellm-rust": {
+     "name": "litellm-rust messages c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.4975533511929,
+     "samples": 60000,
+     "p50_us": 75,
+     "p90_us": 244,
+     "p99_us": 1485,
+     "p999_us": 8011,
+     "ttft_p50_us": 533.084,
+     "ttft_p99_us": 9163.333,
+     "gateway_header": "rust",
+     "cpu_s": 2.77,
+     "cpu_s_per_1k": 2.3083,
+     "peak_mem_mb": 1058.0,
+     "quotable": true
+    }
+   },
+   "rust_gateway_header": "rust",
+   "messages_json64": {
+    "direct": {
+     "name": "direct messages json c64",
+     "clients": 64,
+     "ok": 602295,
+     "failed": 0,
+     "rps": 150555.77428041294,
+     "samples": 602295,
+     "p50_us": 347.166,
+     "p90_us": 787.625,
+     "p99_us": 1605.208,
+     "p999_us": 2824.875,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "quotable": true
+    },
+    "bloodgate": {
+     "name": "bloodgate messages json c64",
+     "clients": 64,
+     "ok": 251219,
+     "failed": 0,
+     "rps": 62792.557773133,
+     "samples": 251219,
+     "p50_us": 950.666,
+     "p90_us": 1379.333,
+     "p99_us": 1764.542,
+     "p999_us": 2125.208,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "cpu_s": 5.37,
+     "cpu_s_per_1k": 0.0214,
+     "quotable": true
+    },
+    "litellm-rust": {
+     "name": "litellm-rust messages json c64",
+     "clients": 64,
+     "ok": 14124,
+     "failed": 0,
+     "rps": 3516.401986814426,
+     "samples": 14124,
+     "p50_us": 17784.292,
+     "p90_us": 24771.834,
+     "p99_us": 32236.792,
+     "p999_us": 44550.333,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "gateway_header": "rust",
+     "cpu_s": 9.96,
+     "cpu_s_per_1k": 0.7052,
+     "quotable": true
+    }
+   },
+   "tls200": {
+    "direct": {
+     "name": "direct-tls stream c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.57346394950142,
+     "samples": 60000,
+     "p50_us": 86,
+     "p90_us": 171,
+     "p99_us": 349,
+     "p999_us": 723,
+     "ttft_p50_us": 266.708,
+     "ttft_p99_us": 1444.791,
+     "quotable": true
+    },
+    "bloodgate": {
+     "name": "bloodgate-tls stream c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.560046159538,
+     "samples": 60000,
+     "p50_us": 193,
+     "p90_us": 414,
+     "p99_us": 694,
+     "p999_us": 1628,
+     "ttft_p50_us": 416.916,
+     "ttft_p99_us": 1838.459,
+     "cpu_s": 2.05,
+     "cpu_s_per_1k": 1.7083,
+     "peak_mem_mb": 10.0,
+     "quotable": true
+    }
+   },
+   "tls500": {
+    "bloodgate": {
+     "name": "bloodgate-tls stream c500",
+     "clients": 500,
+     "ok": 3000,
+     "failed": 0,
+     "rps": 461.4831042971869,
+     "samples": 150000,
+     "p50_us": 64,
+     "p90_us": 130,
+     "p99_us": 250,
+     "p999_us": 455,
+     "ttft_p50_us": 146.5,
+     "ttft_p99_us": 814.083,
+     "cpu_s": 1.58,
+     "cpu_s_per_1k": 0.5267,
+     "peak_mem_mb": 22.0,
+     "quotable": true
+    }
+   },
+   "tls_json64": {
+    "bloodgate": {
+     "name": "bloodgate-tls json c64",
+     "clients": 64,
+     "ok": 231239,
+     "failed": 0,
+     "rps": 57800.67046838048,
+     "samples": 231239,
+     "p50_us": 1018.917,
+     "p90_us": 1510,
+     "p99_us": 1812.541,
+     "p999_us": 2158.458,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "cpu_s": 5.31,
+     "cpu_s_per_1k": 0.023,
+     "quotable": true
+    }
+   },
+   "stream500": {
+    "direct": {
+     "name": "direct stream c500",
+     "clients": 500,
+     "ok": 3000,
+     "failed": 0,
+     "rps": 461.48170816300575,
+     "samples": 150000,
+     "p50_us": 57,
+     "p90_us": 117,
+     "p99_us": 251,
+     "p999_us": 1089,
+     "ttft_p50_us": 180.75,
+     "ttft_p99_us": 489.584,
+     "quotable": true
+    },
+    "bloodgate": {
+     "name": "bloodgate stream c500",
+     "clients": 500,
+     "ok": 3000,
+     "failed": 0,
+     "rps": 461.49501298997546,
+     "samples": 150000,
+     "p50_us": 60,
+     "p90_us": 125,
+     "p99_us": 258,
+     "p999_us": 569,
+     "ttft_p50_us": 139.5,
+     "ttft_p99_us": 823.916,
+     "cpu_s": 1.41,
+     "cpu_s_per_1k": 0.47,
+     "peak_mem_mb": 11.0,
+     "quotable": true
+    }
+   }
+  },
+  {
+   "load_avg": 4.96,
+   "stream200": {
+    "direct": {
+     "name": "direct stream c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.5760722688858,
+     "samples": 60000,
+     "p50_us": 96,
+     "p90_us": 166,
+     "p99_us": 631,
+     "p999_us": 2859,
+     "ttft_p50_us": 253.125,
+     "ttft_p99_us": 745.25,
+     "quotable": true
+    },
+    "litellm-py1": {
+     "name": "litellm-py1 stream c200",
+     "clients": 200,
+     "ok": 446,
+     "failed": 0,
+     "rps": 62.15068076620671,
+     "samples": 22300,
+     "p50_us": 46446,
+     "p90_us": 245687,
+     "p99_us": 465471,
+     "p999_us": 551482,
+     "ttft_p50_us": 662462.084,
+     "ttft_p99_us": 4024166.458,
+     "cpu_s": 6.78,
+     "cpu_s_per_1k": 15.2018,
+     "peak_mem_mb": 908.0,
+     "quotable": true
+    },
+    "bloodgate": {
+     "name": "bloodgate stream c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.57794133298205,
+     "samples": 60000,
+     "p50_us": 181,
+     "p90_us": 379,
+     "p99_us": 916,
+     "p999_us": 1633,
+     "ttft_p50_us": 366.5,
+     "ttft_p99_us": 1018.416,
+     "cpu_s": 1.64,
+     "cpu_s_per_1k": 1.3667,
+     "peak_mem_mb": 12.0,
+     "quotable": true
+    },
+    "litellm-py1-pg": {
+     "name": "litellm-py1-pg stream c200",
+     "clients": 200,
+     "ok": 388,
+     "failed": 0,
+     "rps": 54.163456864714405,
+     "samples": 19400,
+     "p50_us": 68377,
+     "p90_us": 366869,
+     "p99_us": 559941,
+     "p999_us": 603424,
+     "ttft_p50_us": 999754.334,
+     "ttft_p99_us": 4969477.625,
+     "cpu_s": 7.0,
+     "cpu_s_per_1k": 18.0412,
+     "peak_mem_mb": 993.0,
+     "quotable": true
+    },
+    "bloodgate-vk": {
+     "name": "bloodgate-vk stream c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.58934448296498,
+     "samples": 60000,
+     "p50_us": 149,
+     "p90_us": 345,
+     "p99_us": 1097,
+     "p999_us": 1965,
+     "ttft_p50_us": 275.166,
+     "ttft_p99_us": 1428.541,
+     "cpu_s": 1.34,
+     "cpu_s_per_1k": 1.1167,
+     "peak_mem_mb": 6.02,
+     "quotable": true
+    }
+   },
+   "json64": {
+    "direct": {
+     "name": "direct json c64",
+     "clients": 64,
+     "ok": 609623,
+     "failed": 0,
+     "rps": 152377.87117325695,
+     "samples": 609623,
+     "p50_us": 349.667,
+     "p90_us": 772.792,
+     "p99_us": 1504.375,
+     "p999_us": 2607.833,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "quotable": true
+    },
+    "litellm-py1": {
+     "name": "litellm-py1 json c64",
+     "clients": 64,
+     "ok": 778,
+     "failed": 0,
+     "rps": 186.56252445365894,
+     "samples": 778,
+     "p50_us": 335092.75,
+     "p90_us": 379621.959,
+     "p99_us": 739377.917,
+     "p999_us": 876203.25,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "cpu_s": 4.19,
+     "cpu_s_per_1k": 5.3856,
+     "quotable": true
+    },
+    "bloodgate": {
+     "name": "bloodgate json c64",
+     "clients": 64,
+     "ok": 263954,
+     "failed": 0,
+     "rps": 65976.997322873,
+     "samples": 263954,
+     "p50_us": 910.042,
+     "p90_us": 1309.375,
+     "p99_us": 1680.584,
+     "p999_us": 2107.583,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "cpu_s": 5.41,
+     "cpu_s_per_1k": 0.0205,
+     "quotable": true
+    },
+    "litellm-py1-pg": {
+     "name": "litellm-py1-pg json c64",
+     "clients": 64,
+     "ok": 623,
+     "failed": 0,
+     "rps": 147.06512711901087,
+     "samples": 623,
+     "p50_us": 434374.416,
+     "p90_us": 439797.167,
+     "p99_us": 957347.75,
+     "p999_us": 1092415.292,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "cpu_s": 4.28,
+     "cpu_s_per_1k": 6.87,
+     "quotable": true
+    },
+    "bloodgate-vk": {
+     "name": "bloodgate-vk json c64",
+     "clients": 64,
+     "ok": 246013,
+     "failed": 0,
+     "rps": 61490.222404775326,
+     "samples": 246013,
+     "p50_us": 938.833,
+     "p90_us": 1446.709,
+     "p99_us": 1929.375,
+     "p999_us": 2327.125,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "cpu_s": 5.24,
+     "cpu_s_per_1k": 0.0213,
+     "quotable": true
+    }
+   },
+   "messages200": {
+    "direct": {
+     "name": "direct messages c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.58893279412882,
+     "samples": 60000,
+     "p50_us": 73,
+     "p90_us": 154,
+     "p99_us": 377,
+     "p999_us": 7039,
+     "ttft_p50_us": 188.708,
+     "ttft_p99_us": 827.25,
+     "quotable": true
+    },
+    "bloodgate": {
+     "name": "bloodgate messages c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.56981952329463,
+     "samples": 60000,
+     "p50_us": 171,
+     "p90_us": 367,
+     "p99_us": 562,
+     "p999_us": 1134,
+     "ttft_p50_us": 343.417,
+     "ttft_p99_us": 1000.917,
+     "cpu_s": 1.4,
+     "cpu_s_per_1k": 1.1667,
+     "peak_mem_mb": 12.0,
+     "quotable": true
+    },
+    "litellm-rust": {
+     "name": "litellm-rust messages c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.46402124379898,
+     "samples": 60000,
+     "p50_us": 89,
+     "p90_us": 266,
+     "p99_us": 687,
+     "p999_us": 15586,
+     "ttft_p50_us": 621.75,
+     "ttft_p99_us": 6082.875,
+     "gateway_header": "rust",
+     "cpu_s": 2.92,
+     "cpu_s_per_1k": 2.4333,
+     "peak_mem_mb": 1061.0,
+     "quotable": true
+    }
+   },
+   "rust_gateway_header": "rust",
+   "messages_json64": {
+    "direct": {
+     "name": "direct messages json c64",
+     "clients": 64,
+     "ok": 567227,
+     "failed": 0,
+     "rps": 141798.67779121973,
+     "samples": 567227,
+     "p50_us": 360.916,
+     "p90_us": 851.625,
+     "p99_us": 1769.959,
+     "p999_us": 3374.208,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "quotable": true
+    },
+    "bloodgate": {
+     "name": "bloodgate messages json c64",
+     "clients": 64,
+     "ok": 232417,
+     "failed": 0,
+     "rps": 58096.37128965574,
+     "samples": 232417,
+     "p50_us": 963,
+     "p90_us": 1481.5,
+     "p99_us": 2581.333,
+     "p999_us": 5457.042,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "cpu_s": 5.12,
+     "cpu_s_per_1k": 0.022,
+     "quotable": true
+    },
+    "litellm-rust": {
+     "name": "litellm-rust messages json c64",
+     "clients": 64,
+     "ok": 4775,
+     "failed": 0,
+     "rps": 1183.5870190992214,
+     "samples": 4775,
+     "p50_us": 41998.292,
+     "p90_us": 94202.041,
+     "p99_us": 308665.25,
+     "p999_us": 353489.833,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "gateway_header": "rust",
+     "cpu_s": 6.47,
+     "cpu_s_per_1k": 1.355,
+     "quotable": true
+    }
+   },
+   "tls200": {
+    "direct": {
+     "name": "direct-tls stream c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 183.7543247969983,
+     "samples": 60000,
+     "p50_us": 48,
+     "p90_us": 154,
+     "p99_us": 734,
+     "p999_us": 2125,
+     "ttft_p50_us": 209.916,
+     "ttft_p99_us": 1875.958,
+     "quotable": true
+    },
+    "bloodgate": {
+     "name": "bloodgate-tls stream c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.60024620239443,
+     "samples": 60000,
+     "p50_us": 97,
+     "p90_us": 215,
+     "p99_us": 469,
+     "p999_us": 1231,
+     "ttft_p50_us": 244.625,
+     "ttft_p99_us": 1613.792,
+     "cpu_s": 1.21,
+     "cpu_s_per_1k": 1.0083,
+     "peak_mem_mb": 22.0,
+     "quotable": true
+    }
+   },
+   "tls500": {
+    "bloodgate": {
+     "name": "bloodgate-tls stream c500",
+     "clients": 500,
+     "ok": 3000,
+     "failed": 0,
+     "rps": 461.4705277521165,
+     "samples": 150000,
+     "p50_us": 59,
+     "p90_us": 129,
+     "p99_us": 320,
+     "p999_us": 5170,
+     "ttft_p50_us": 132.291,
+     "ttft_p99_us": 1628.375,
+     "cpu_s": 1.59,
+     "cpu_s_per_1k": 0.53,
+     "peak_mem_mb": 22.0,
+     "quotable": true
+    }
+   },
+   "tls_json64": {
+    "bloodgate": {
+     "name": "bloodgate-tls json c64",
+     "clients": 64,
+     "ok": 227370,
+     "failed": 0,
+     "rps": 56829.68965026295,
+     "samples": 227370,
+     "p50_us": 1059.166,
+     "p90_us": 1482,
+     "p99_us": 1952.792,
+     "p999_us": 2961.083,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "cpu_s": 5.38,
+     "cpu_s_per_1k": 0.0237,
+     "quotable": true
+    }
+   },
+   "stream500": {
+    "direct": {
+     "name": "direct stream c500",
+     "clients": 500,
+     "ok": 3000,
+     "failed": 0,
+     "rps": 461.4736747522914,
+     "samples": 150000,
+     "p50_us": 53,
+     "p90_us": 114,
+     "p99_us": 282,
+     "p999_us": 1067,
+     "ttft_p50_us": 150.416,
+     "ttft_p99_us": 570.292,
+     "quotable": true
+    },
+    "bloodgate": {
+     "name": "bloodgate stream c500",
+     "clients": 500,
+     "ok": 3000,
+     "failed": 0,
+     "rps": 461.4908126120593,
+     "samples": 150000,
+     "p50_us": 63,
+     "p90_us": 157,
+     "p99_us": 310,
+     "p999_us": 720,
+     "ttft_p50_us": 138.166,
+     "ttft_p99_us": 865.542,
+     "cpu_s": 1.38,
+     "cpu_s_per_1k": 0.46,
+     "peak_mem_mb": 12.0,
+     "quotable": true
+    }
+   }
+  },
+  {
+   "load_avg": 7.22,
+   "stream200": {
+    "direct": {
+     "name": "direct stream c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.60597326086318,
+     "samples": 60000,
+     "p50_us": 94,
+     "p90_us": 170,
+     "p99_us": 491,
+     "p999_us": 1322,
+     "ttft_p50_us": 252.625,
+     "ttft_p99_us": 679.083,
+     "quotable": true
+    },
+    "litellm-py1-pg": {
+     "name": "litellm-py1-pg stream c200",
+     "clients": 200,
+     "ok": 394,
+     "failed": 0,
+     "rps": 54.81606713883033,
+     "samples": 19700,
+     "p50_us": 61001,
+     "p90_us": 376568,
+     "p99_us": 638254,
+     "p999_us": 682455,
+     "ttft_p50_us": 895738.791,
+     "ttft_p99_us": 4753612.833,
+     "cpu_s": 7.01,
+     "cpu_s_per_1k": 17.7919,
+     "peak_mem_mb": 1004.0,
+     "quotable": true
+    },
+    "bloodgate": {
+     "name": "bloodgate stream c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.61894091584202,
+     "samples": 60000,
+     "p50_us": 108,
+     "p90_us": 346,
+     "p99_us": 910,
+     "p999_us": 1942,
+     "ttft_p50_us": 305.125,
+     "ttft_p99_us": 1294.458,
+     "cpu_s": 1.36,
+     "cpu_s_per_1k": 1.1333,
+     "peak_mem_mb": 12.0,
+     "quotable": true
+    },
+    "litellm-py1": {
+     "name": "litellm-py1 stream c200",
+     "clients": 200,
+     "ok": 447,
+     "failed": 0,
+     "rps": 62.413690662374364,
+     "samples": 22350,
+     "p50_us": 44825,
+     "p90_us": 248624,
+     "p99_us": 485288,
+     "p999_us": 543963,
+     "ttft_p50_us": 643899.792,
+     "ttft_p99_us": 4042022.5,
+     "cpu_s": 6.75,
+     "cpu_s_per_1k": 15.1007,
+     "peak_mem_mb": 909.0,
+     "quotable": true
+    },
+    "bloodgate-vk": {
+     "name": "bloodgate-vk stream c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.57090067149437,
+     "samples": 60000,
+     "p50_us": 135,
+     "p90_us": 364,
+     "p99_us": 1211,
+     "p999_us": 3193,
+     "ttft_p50_us": 315.041,
+     "ttft_p99_us": 1423.958,
+     "cpu_s": 1.4,
+     "cpu_s_per_1k": 1.1667,
+     "peak_mem_mb": 6.12,
+     "quotable": true
+    }
+   },
+   "json64": {
+    "direct": {
+     "name": "direct json c64",
+     "clients": 64,
+     "ok": 613528,
+     "failed": 0,
+     "rps": 153367.82145164243,
+     "samples": 613528,
+     "p50_us": 341.25,
+     "p90_us": 787.208,
+     "p99_us": 1519.041,
+     "p999_us": 2893.459,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "quotable": true
+    },
+    "litellm-py1-pg": {
+     "name": "litellm-py1-pg json c64",
+     "clients": 64,
+     "ok": 614,
+     "failed": 0,
+     "rps": 144.39065951168618,
+     "samples": 614,
+     "p50_us": 440248.292,
+     "p90_us": 448423.333,
+     "p99_us": 995073.625,
+     "p999_us": 1129143.209,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "cpu_s": 4.29,
+     "cpu_s_per_1k": 6.987,
+     "quotable": true
+    },
+    "bloodgate": {
+     "name": "bloodgate json c64",
+     "clients": 64,
+     "ok": 248504,
+     "failed": 0,
+     "rps": 62111.80745199722,
+     "samples": 248504,
+     "p50_us": 926.833,
+     "p90_us": 1420.625,
+     "p99_us": 1997.209,
+     "p999_us": 2864.959,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "cpu_s": 5.21,
+     "cpu_s_per_1k": 0.021,
+     "quotable": true
+    },
+    "litellm-py1": {
+     "name": "litellm-py1 json c64",
+     "clients": 64,
+     "ok": 812,
+     "failed": 0,
+     "rps": 194.12639934541687,
+     "samples": 812,
+     "p50_us": 321978.75,
+     "p90_us": 364028.209,
+     "p99_us": 698273.959,
+     "p999_us": 840509.5,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "cpu_s": 4.2,
+     "cpu_s_per_1k": 5.1724,
+     "quotable": true
+    },
+    "bloodgate-vk": {
+     "name": "bloodgate-vk json c64",
+     "clients": 64,
+     "ok": 249891,
+     "failed": 0,
+     "rps": 62465.2157892302,
+     "samples": 249891,
+     "p50_us": 942.916,
+     "p90_us": 1414.333,
+     "p99_us": 1919.166,
+     "p999_us": 2325.916,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "cpu_s": 5.27,
+     "cpu_s_per_1k": 0.0211,
+     "quotable": true
+    }
+   },
+   "messages200": {
+    "direct": {
+     "name": "direct messages c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.60435686231773,
+     "samples": 60000,
+     "p50_us": 65,
+     "p90_us": 160,
+     "p99_us": 380,
+     "p999_us": 1000,
+     "ttft_p50_us": 240.75,
+     "ttft_p99_us": 780.25,
+     "quotable": true
+    },
+    "bloodgate": {
+     "name": "bloodgate messages c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.59195089440865,
+     "samples": 60000,
+     "p50_us": 167,
+     "p90_us": 305,
+     "p99_us": 473,
+     "p999_us": 739,
+     "ttft_p50_us": 186.459,
+     "ttft_p99_us": 758.584,
+     "cpu_s": 0.61,
+     "cpu_s_per_1k": 0.5083,
+     "peak_mem_mb": 13.0,
+     "quotable": true
+    },
+    "litellm-rust": {
+     "name": "litellm-rust messages c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.40159224628184,
+     "samples": 60000,
+     "p50_us": 68,
+     "p90_us": 236,
+     "p99_us": 909,
+     "p999_us": 7468,
+     "ttft_p50_us": 554.875,
+     "ttft_p99_us": 3418.584,
+     "gateway_header": "rust",
+     "cpu_s": 2.73,
+     "cpu_s_per_1k": 2.275,
+     "peak_mem_mb": 1057.0,
+     "quotable": true
+    }
+   },
+   "rust_gateway_header": "rust",
+   "messages_json64": {
+    "direct": {
+     "name": "direct messages json c64",
+     "clients": 64,
+     "ok": 482573,
+     "failed": 0,
+     "rps": 120626.49295963414,
+     "samples": 482573,
+     "p50_us": 413.959,
+     "p90_us": 1030.458,
+     "p99_us": 2181.875,
+     "p999_us": 4346,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "quotable": true
+    },
+    "bloodgate": {
+     "name": "bloodgate messages json c64",
+     "clients": 64,
+     "ok": 198504,
+     "failed": 0,
+     "rps": 49616.0369881367,
+     "samples": 198504,
+     "p50_us": 1130.667,
+     "p90_us": 1760.958,
+     "p99_us": 2665.75,
+     "p999_us": 3447.583,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "cpu_s": 5.24,
+     "cpu_s_per_1k": 0.0264,
+     "quotable": true
+    },
+    "litellm-rust": {
+     "name": "litellm-rust messages json c64",
+     "clients": 64,
+     "ok": 11960,
+     "failed": 0,
+     "rps": 2975.788995413214,
+     "samples": 11960,
+     "p50_us": 20607.166,
+     "p90_us": 30246.083,
+     "p99_us": 42411.584,
+     "p999_us": 53749.708,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "gateway_header": "rust",
+     "cpu_s": 9.87,
+     "cpu_s_per_1k": 0.8253,
+     "quotable": true
+    }
+   },
+   "tls200": {
+    "direct": {
+     "name": "direct-tls stream c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.56902110444506,
+     "samples": 60000,
+     "p50_us": 67,
+     "p90_us": 142,
+     "p99_us": 410,
+     "p999_us": 917,
+     "ttft_p50_us": 264,
+     "ttft_p99_us": 1607,
+     "quotable": true
+    },
+    "bloodgate": {
+     "name": "bloodgate-tls stream c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.59420714436686,
+     "samples": 60000,
+     "p50_us": 158,
+     "p90_us": 371,
+     "p99_us": 733,
+     "p999_us": 5582,
+     "ttft_p50_us": 319.583,
+     "ttft_p99_us": 1390.042,
+     "cpu_s": 1.44,
+     "cpu_s_per_1k": 1.2,
+     "peak_mem_mb": 22.0,
+     "quotable": true
+    }
+   },
+   "tls500": {
+    "bloodgate": {
+     "name": "bloodgate-tls stream c500",
+     "clients": 500,
+     "ok": 3000,
+     "failed": 0,
+     "rps": 461.480693598228,
+     "samples": 150000,
+     "p50_us": 55,
+     "p90_us": 108,
+     "p99_us": 232,
+     "p999_us": 1758,
+     "ttft_p50_us": 133.25,
+     "ttft_p99_us": 896.209,
+     "cpu_s": 1.52,
+     "cpu_s_per_1k": 0.5067,
+     "peak_mem_mb": 22.0,
+     "quotable": true
+    }
+   },
+   "tls_json64": {
+    "bloodgate": {
+     "name": "bloodgate-tls json c64",
+     "clients": 64,
+     "ok": 189506,
+     "failed": 0,
+     "rps": 47366.76711221886,
+     "samples": 189506,
+     "p50_us": 1182.584,
+     "p90_us": 1876.708,
+     "p99_us": 3564.25,
+     "p999_us": 5267.917,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "cpu_s": 5.14,
+     "cpu_s_per_1k": 0.0271,
+     "quotable": true
+    }
+   },
+   "stream500": {
+    "direct": {
+     "name": "direct stream c500",
+     "clients": 500,
+     "ok": 3000,
+     "failed": 0,
+     "rps": 461.50643121711033,
+     "samples": 150000,
+     "p50_us": 37,
+     "p90_us": 75,
+     "p99_us": 168,
+     "p999_us": 659,
+     "ttft_p50_us": 120.916,
+     "ttft_p99_us": 531.333,
+     "quotable": true
+    },
+    "bloodgate": {
+     "name": "bloodgate stream c500",
+     "clients": 500,
+     "ok": 3000,
+     "failed": 0,
+     "rps": 461.4684898522919,
+     "samples": 150000,
+     "p50_us": 57,
+     "p90_us": 154,
+     "p99_us": 310,
+     "p999_us": 670,
+     "ttft_p50_us": 136.5,
+     "ttft_p99_us": 858.375,
+     "cpu_s": 1.38,
+     "cpu_s_per_1k": 0.46,
+     "peak_mem_mb": 13.0,
+     "quotable": true
+    }
+   }
+  },
+  {
+   "load_avg": 5.21,
+   "stream200": {
+    "direct": {
+     "name": "direct stream c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.10381085270575,
+     "samples": 60000,
+     "p50_us": 76,
+     "p90_us": 168,
+     "p99_us": 716,
+     "p999_us": 1653,
+     "ttft_p50_us": 217.916,
+     "ttft_p99_us": 890.959,
+     "quotable": true
+    },
+    "litellm-py1-pg": {
+     "name": "litellm-py1-pg stream c200",
+     "clients": 200,
+     "ok": 380,
+     "failed": 0,
+     "rps": 52.40980844715802,
+     "samples": 19000,
+     "p50_us": 71851,
+     "p90_us": 372455,
+     "p99_us": 569049,
+     "p999_us": 613214,
+     "ttft_p50_us": 1090927.916,
+     "ttft_p99_us": 5333051.541,
+     "cpu_s": 6.93,
+     "cpu_s_per_1k": 18.2368,
+     "peak_mem_mb": 1008.0,
+     "quotable": true
+    },
+    "bloodgate": {
+     "name": "bloodgate stream c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.5956802192933,
+     "samples": 60000,
+     "p50_us": 141,
+     "p90_us": 361,
+     "p99_us": 763,
+     "p999_us": 1331,
+     "ttft_p50_us": 277.625,
+     "ttft_p99_us": 1045.125,
+     "cpu_s": 1.38,
+     "cpu_s_per_1k": 1.15,
+     "peak_mem_mb": 13.0,
+     "quotable": true
+    },
+    "bloodgate-vk": {
+     "name": "bloodgate-vk stream c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.5768423866185,
+     "samples": 60000,
+     "p50_us": 114,
+     "p90_us": 246,
+     "p99_us": 671,
+     "p999_us": 2803,
+     "ttft_p50_us": 229.625,
+     "ttft_p99_us": 1159.333,
+     "cpu_s": 1.13,
+     "cpu_s_per_1k": 0.9417,
+     "peak_mem_mb": 6.02,
+     "quotable": true
+    },
+    "litellm-py1": {
+     "name": "litellm-py1 stream c200",
+     "clients": 200,
+     "ok": 443,
+     "failed": 0,
+     "rps": 61.8088165260075,
+     "samples": 22150,
+     "p50_us": 47638,
+     "p90_us": 253539,
+     "p99_us": 451370,
+     "p999_us": 478318,
+     "ttft_p50_us": 739702.125,
+     "ttft_p99_us": 4167439.25,
+     "cpu_s": 6.77,
+     "cpu_s_per_1k": 15.2822,
+     "peak_mem_mb": 909.0,
+     "quotable": true
+    }
+   },
+   "json64": {
+    "direct": {
+     "name": "direct json c64",
+     "clients": 64,
+     "ok": 619306,
+     "failed": 0,
+     "rps": 154816.91102757325,
+     "samples": 619306,
+     "p50_us": 341.208,
+     "p90_us": 757.625,
+     "p99_us": 1481.083,
+     "p999_us": 2789.209,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "quotable": true
+    },
+    "litellm-py1-pg": {
+     "name": "litellm-py1-pg json c64",
+     "clients": 64,
+     "ok": 592,
+     "failed": 0,
+     "rps": 139.29208971810556,
+     "samples": 592,
+     "p50_us": 441264.917,
+     "p90_us": 498570.042,
+     "p99_us": 1009064.458,
+     "p999_us": 1138167.458,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "cpu_s": 4.3,
+     "cpu_s_per_1k": 7.2635,
+     "quotable": true
+    },
+    "bloodgate": {
+     "name": "bloodgate json c64",
+     "clients": 64,
+     "ok": 225971,
+     "failed": 0,
+     "rps": 56480.46609166996,
+     "samples": 225971,
+     "p50_us": 974.875,
+     "p90_us": 1653.041,
+     "p99_us": 2967.042,
+     "p999_us": 3676.791,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "cpu_s": 5.11,
+     "cpu_s_per_1k": 0.0226,
+     "quotable": true
+    },
+    "bloodgate-vk": {
+     "name": "bloodgate-vk json c64",
+     "clients": 64,
+     "ok": 199926,
+     "failed": 0,
+     "rps": 49968.408801562284,
+     "samples": 199926,
+     "p50_us": 1167.417,
+     "p90_us": 1728.792,
+     "p99_us": 2481.75,
+     "p999_us": 4247.917,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "cpu_s": 5.24,
+     "cpu_s_per_1k": 0.0262,
+     "quotable": true
+    },
+    "litellm-py1": {
+     "name": "litellm-py1 json c64",
+     "clients": 64,
+     "ok": 751,
+     "failed": 0,
+     "rps": 178.91442303969887,
+     "samples": 751,
+     "p50_us": 351442.209,
+     "p90_us": 401477.875,
+     "p99_us": 742228.834,
+     "p999_us": 861674.292,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "cpu_s": 4.23,
+     "cpu_s_per_1k": 5.6325,
+     "quotable": true
+    }
+   },
+   "messages200": {
+    "direct": {
+     "name": "direct messages c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.60415335549575,
+     "samples": 60000,
+     "p50_us": 77,
+     "p90_us": 154,
+     "p99_us": 280,
+     "p999_us": 530,
+     "ttft_p50_us": 197.208,
+     "ttft_p99_us": 647.542,
+     "quotable": true
+    },
+    "bloodgate": {
+     "name": "bloodgate messages c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.5997267529616,
+     "samples": 60000,
+     "p50_us": 179,
+     "p90_us": 350,
+     "p99_us": 543,
+     "p999_us": 863,
+     "ttft_p50_us": 366.666,
+     "ttft_p99_us": 969.666,
+     "cpu_s": 1.31,
+     "cpu_s_per_1k": 1.0917,
+     "peak_mem_mb": 13.0,
+     "quotable": true
+    },
+    "litellm-rust": {
+     "name": "litellm-rust messages c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.4421012612497,
+     "samples": 60000,
+     "p50_us": 97,
+     "p90_us": 287,
+     "p99_us": 534,
+     "p999_us": 986,
+     "ttft_p50_us": 588.834,
+     "ttft_p99_us": 1797.417,
+     "gateway_header": "rust",
+     "cpu_s": 3.13,
+     "cpu_s_per_1k": 2.6083,
+     "peak_mem_mb": 1065.0,
+     "quotable": true
+    }
+   },
+   "rust_gateway_header": "rust",
+   "messages_json64": {
+    "direct": {
+     "name": "direct messages json c64",
+     "clients": 64,
+     "ok": 574023,
+     "failed": 0,
+     "rps": 143497.31953247747,
+     "samples": 574023,
+     "p50_us": 359.917,
+     "p90_us": 850.041,
+     "p99_us": 1693.875,
+     "p999_us": 2921.584,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "quotable": true
+    },
+    "bloodgate": {
+     "name": "bloodgate messages json c64",
+     "clients": 64,
+     "ok": 237700,
+     "failed": 0,
+     "rps": 59416.00838234947,
+     "samples": 237700,
+     "p50_us": 998.042,
+     "p90_us": 1466.709,
+     "p99_us": 1899.375,
+     "p999_us": 2380.625,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "cpu_s": 5.34,
+     "cpu_s_per_1k": 0.0225,
+     "quotable": true
+    },
+    "litellm-rust": {
+     "name": "litellm-rust messages json c64",
+     "clients": 64,
+     "ok": 13798,
+     "failed": 0,
+     "rps": 3435.040732760559,
+     "samples": 13798,
+     "p50_us": 18252.916,
+     "p90_us": 25297.708,
+     "p99_us": 32118.875,
+     "p999_us": 36356.458,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "gateway_header": "rust",
+     "cpu_s": 10.07,
+     "cpu_s_per_1k": 0.7298,
+     "quotable": true
+    }
+   },
+   "tls200": {
+    "direct": {
+     "name": "direct-tls stream c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.57742436549654,
+     "samples": 60000,
+     "p50_us": 79,
+     "p90_us": 161,
+     "p99_us": 322,
+     "p999_us": 647,
+     "ttft_p50_us": 225.334,
+     "ttft_p99_us": 1303.5,
+     "quotable": true
+    },
+    "bloodgate": {
+     "name": "bloodgate-tls stream c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.5949324340452,
+     "samples": 60000,
+     "p50_us": 148,
+     "p90_us": 368,
+     "p99_us": 677,
+     "p999_us": 1471,
+     "ttft_p50_us": 254.25,
+     "ttft_p99_us": 1190.75,
+     "cpu_s": 1.42,
+     "cpu_s_per_1k": 1.1833,
+     "peak_mem_mb": 23.0,
+     "quotable": true
+    }
+   },
+   "tls500": {
+    "bloodgate": {
+     "name": "bloodgate-tls stream c500",
+     "clients": 500,
+     "ok": 3000,
+     "failed": 0,
+     "rps": 461.47927092922953,
+     "samples": 150000,
+     "p50_us": 57,
+     "p90_us": 116,
+     "p99_us": 214,
+     "p999_us": 854,
+     "ttft_p50_us": 128.792,
+     "ttft_p99_us": 864.333,
+     "cpu_s": 1.56,
+     "cpu_s_per_1k": 0.52,
+     "peak_mem_mb": 23.0,
+     "quotable": true
+    }
+   },
+   "tls_json64": {
+    "bloodgate": {
+     "name": "bloodgate-tls json c64",
+     "clients": 64,
+     "ok": 232531,
+     "failed": 0,
+     "rps": 58123.927267363215,
+     "samples": 232531,
+     "p50_us": 1047.625,
+     "p90_us": 1394.041,
+     "p99_us": 1818.708,
+     "p999_us": 2292.542,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "cpu_s": 5.43,
+     "cpu_s_per_1k": 0.0234,
+     "quotable": true
+    }
+   },
+   "stream500": {
+    "direct": {
+     "name": "direct stream c500",
+     "clients": 500,
+     "ok": 3000,
+     "failed": 0,
+     "rps": 461.49322930907573,
+     "samples": 150000,
+     "p50_us": 47,
+     "p90_us": 96,
+     "p99_us": 217,
+     "p999_us": 989,
+     "ttft_p50_us": 139.792,
+     "ttft_p99_us": 500.709,
+     "quotable": true
+    },
+    "bloodgate": {
+     "name": "bloodgate stream c500",
+     "clients": 500,
+     "ok": 3000,
+     "failed": 0,
+     "rps": 461.4547104902149,
+     "samples": 150000,
+     "p50_us": 60,
+     "p90_us": 163,
+     "p99_us": 633,
+     "p999_us": 15098,
+     "ttft_p50_us": 168.458,
+     "ttft_p99_us": 5653.583,
+     "cpu_s": 1.49,
+     "cpu_s_per_1k": 0.4967,
+     "peak_mem_mb": 12.0,
+     "quotable": true
+    }
+   }
+  },
+  {
+   "load_avg": 5.59,
+   "stream200": {
+    "direct": {
+     "name": "direct stream c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.59276254514361,
+     "samples": 60000,
+     "p50_us": 69,
+     "p90_us": 157,
+     "p99_us": 626,
+     "p999_us": 1375,
+     "ttft_p50_us": 259.667,
+     "ttft_p99_us": 1174.5,
+     "quotable": true
+    },
+    "bloodgate": {
+     "name": "bloodgate stream c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.5637162301813,
+     "samples": 60000,
+     "p50_us": 131,
+     "p90_us": 375,
+     "p99_us": 1239,
+     "p999_us": 8459,
+     "ttft_p50_us": 274.25,
+     "ttft_p99_us": 1173.333,
+     "cpu_s": 1.31,
+     "cpu_s_per_1k": 1.0917,
+     "peak_mem_mb": 12.0,
+     "quotable": true
+    },
+    "litellm-py1": {
+     "name": "litellm-py1 stream c200",
+     "clients": 200,
+     "ok": 438,
+     "failed": 0,
+     "rps": 61.11939899619346,
+     "samples": 21900,
+     "p50_us": 50808,
+     "p90_us": 252280,
+     "p99_us": 470675,
+     "p999_us": 546872,
+     "ttft_p50_us": 788398.083,
+     "ttft_p99_us": 4274653.792,
+     "cpu_s": 6.74,
+     "cpu_s_per_1k": 15.3881,
+     "peak_mem_mb": 909.0,
+     "quotable": true
+    },
+    "bloodgate-vk": {
+     "name": "bloodgate-vk stream c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.58765506269427,
+     "samples": 60000,
+     "p50_us": 126,
+     "p90_us": 297,
+     "p99_us": 539,
+     "p999_us": 1571,
+     "ttft_p50_us": 269.834,
+     "ttft_p99_us": 983.208,
+     "cpu_s": 1.19,
+     "cpu_s_per_1k": 0.9917,
+     "peak_mem_mb": 6.08,
+     "quotable": true
+    },
+    "litellm-py1-pg": {
+     "name": "litellm-py1-pg stream c200",
+     "clients": 200,
+     "ok": 392,
+     "failed": 3,
+     "rps": 53.63099753329932,
+     "samples": 19600,
+     "p50_us": 72873,
+     "p90_us": 375835,
+     "p99_us": 609411,
+     "p999_us": 657276,
+     "ttft_p50_us": 1064419.167,
+     "ttft_p99_us": 5328373.208,
+     "first_error": "Post \"http://127.0.0.1:63371/v1/chat/completions\": read tcp 127.0.0.1:55800->127.0.0.1:63371: read: connection reset by peer",
+     "cpu_s": 6.92,
+     "cpu_s_per_1k": 17.6531,
+     "peak_mem_mb": 997.0,
+     "quotable": false
+    }
+   },
+   "json64": {
+    "direct": {
+     "name": "direct json c64",
+     "clients": 64,
+     "ok": 603497,
+     "failed": 0,
+     "rps": 150865.4699313809,
+     "samples": 603497,
+     "p50_us": 350.125,
+     "p90_us": 780.167,
+     "p99_us": 1521.709,
+     "p999_us": 2981.541,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "quotable": true
+    },
+    "bloodgate": {
+     "name": "bloodgate json c64",
+     "clients": 64,
+     "ok": 239529,
+     "failed": 0,
+     "rps": 59868.87429067982,
+     "samples": 239529,
+     "p50_us": 984.5,
+     "p90_us": 1458.75,
+     "p99_us": 1900.542,
+     "p999_us": 2534.167,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "cpu_s": 5.26,
+     "cpu_s_per_1k": 0.022,
+     "quotable": true
+    },
+    "litellm-py1": {
+     "name": "litellm-py1 json c64",
+     "clients": 64,
+     "ok": 791,
+     "failed": 0,
+     "rps": 189.6238099094921,
+     "samples": 791,
+     "p50_us": 332937.917,
+     "p90_us": 348243.417,
+     "p99_us": 759101.291,
+     "p999_us": 882015.791,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "cpu_s": 4.2,
+     "cpu_s_per_1k": 5.3097,
+     "quotable": true
+    },
+    "bloodgate-vk": {
+     "name": "bloodgate-vk json c64",
+     "clients": 64,
+     "ok": 200393,
+     "failed": 0,
+     "rps": 50090.40198608802,
+     "samples": 200393,
+     "p50_us": 1117.167,
+     "p90_us": 1734.958,
+     "p99_us": 2586.208,
+     "p999_us": 3732.584,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "cpu_s": 5.22,
+     "cpu_s_per_1k": 0.026,
+     "quotable": true
+    },
+    "litellm-py1-pg": {
+     "name": "litellm-py1-pg json c64",
+     "clients": 64,
+     "ok": 586,
+     "failed": 0,
+     "rps": 137.69039497101178,
+     "samples": 586,
+     "p50_us": 444283.75,
+     "p90_us": 486785.875,
+     "p99_us": 1178806.084,
+     "p999_us": 1296506,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "cpu_s": 4.3,
+     "cpu_s_per_1k": 7.3379,
+     "quotable": true
+    }
+   },
+   "messages200": {
+    "direct": {
+     "name": "direct messages c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.5861939842807,
+     "samples": 60000,
+     "p50_us": 78,
+     "p90_us": 153,
+     "p99_us": 278,
+     "p999_us": 679,
+     "ttft_p50_us": 237.708,
+     "ttft_p99_us": 697.958,
+     "quotable": true
+    },
+    "bloodgate": {
+     "name": "bloodgate messages c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.59096771733607,
+     "samples": 60000,
+     "p50_us": 165,
+     "p90_us": 373,
+     "p99_us": 595,
+     "p999_us": 1013,
+     "ttft_p50_us": 367.5,
+     "ttft_p99_us": 953.75,
+     "cpu_s": 1.54,
+     "cpu_s_per_1k": 1.2833,
+     "peak_mem_mb": 12.0,
+     "quotable": true
+    },
+    "litellm-rust": {
+     "name": "litellm-rust messages c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.3693885673787,
+     "samples": 60000,
+     "p50_us": 102,
+     "p90_us": 308,
+     "p99_us": 1346,
+     "p999_us": 16323,
+     "ttft_p50_us": 548.875,
+     "ttft_p99_us": 3674.958,
+     "gateway_header": "rust",
+     "cpu_s": 3.01,
+     "cpu_s_per_1k": 2.5083,
+     "peak_mem_mb": 1052.0,
+     "quotable": true
+    }
+   },
+   "rust_gateway_header": "rust",
+   "messages_json64": {
+    "direct": {
+     "name": "direct messages json c64",
+     "clients": 64,
+     "ok": 483583,
+     "failed": 0,
+     "rps": 120874.15006135087,
+     "samples": 483583,
+     "p50_us": 411.834,
+     "p90_us": 1029.792,
+     "p99_us": 2256.708,
+     "p999_us": 4778.625,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "quotable": true
+    },
+    "bloodgate": {
+     "name": "bloodgate messages json c64",
+     "clients": 64,
+     "ok": 203748,
+     "failed": 0,
+     "rps": 50927.41025406249,
+     "samples": 203748,
+     "p50_us": 1098.083,
+     "p90_us": 1936.625,
+     "p99_us": 2810.542,
+     "p999_us": 5020.625,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "cpu_s": 5.06,
+     "cpu_s_per_1k": 0.0248,
+     "quotable": true
+    },
+    "litellm-rust": {
+     "name": "litellm-rust messages json c64",
+     "clients": 64,
+     "ok": 13317,
+     "failed": 0,
+     "rps": 3314.8338909966146,
+     "samples": 13317,
+     "p50_us": 18682.708,
+     "p90_us": 26570.333,
+     "p99_us": 35820.292,
+     "p999_us": 44221.208,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "gateway_header": "rust",
+     "cpu_s": 9.98,
+     "cpu_s_per_1k": 0.7494,
+     "quotable": true
+    }
+   },
+   "tls200": {
+    "direct": {
+     "name": "direct-tls stream c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.59034184007595,
+     "samples": 60000,
+     "p50_us": 67,
+     "p90_us": 136,
+     "p99_us": 360,
+     "p999_us": 689,
+     "ttft_p50_us": 218.458,
+     "ttft_p99_us": 1575.333,
+     "quotable": true
+    },
+    "bloodgate": {
+     "name": "bloodgate-tls stream c200",
+     "clients": 200,
+     "ok": 1200,
+     "failed": 0,
+     "rps": 184.54874715752655,
+     "samples": 60000,
+     "p50_us": 131,
+     "p90_us": 288,
+     "p99_us": 537,
+     "p999_us": 1276,
+     "ttft_p50_us": 316.667,
+     "ttft_p99_us": 1592.375,
+     "cpu_s": 1.67,
+     "cpu_s_per_1k": 1.3917,
+     "peak_mem_mb": 20.0,
+     "quotable": true
+    }
+   },
+   "tls500": {
+    "bloodgate": {
+     "name": "bloodgate-tls stream c500",
+     "clients": 500,
+     "ok": 3000,
+     "failed": 0,
+     "rps": 461.4756683312829,
+     "samples": 150000,
+     "p50_us": 63,
+     "p90_us": 120,
+     "p99_us": 216,
+     "p999_us": 482,
+     "ttft_p50_us": 141.708,
+     "ttft_p99_us": 834.792,
+     "cpu_s": 1.6,
+     "cpu_s_per_1k": 0.5333,
+     "peak_mem_mb": 20.0,
+     "quotable": true
+    }
+   },
+   "tls_json64": {
+    "bloodgate": {
+     "name": "bloodgate-tls json c64",
+     "clients": 64,
+     "ok": 216090,
+     "failed": 0,
+     "rps": 54008.58210990959,
+     "samples": 216090,
+     "p50_us": 1101.5,
+     "p90_us": 1549.084,
+     "p99_us": 2259.167,
+     "p999_us": 3548.166,
+     "ttft_p50_us": -1,
+     "ttft_p99_us": -1,
+     "cpu_s": 5.36,
+     "cpu_s_per_1k": 0.0248,
+     "quotable": true
+    }
+   },
+   "stream500": {
+    "direct": {
+     "name": "direct stream c500",
+     "clients": 500,
+     "ok": 3000,
+     "failed": 0,
+     "rps": 461.5019171186529,
+     "samples": 150000,
+     "p50_us": 44,
+     "p90_us": 94,
+     "p99_us": 217,
+     "p999_us": 984,
+     "ttft_p50_us": 123.75,
+     "ttft_p99_us": 509.625,
+     "quotable": true
+    },
+    "bloodgate": {
+     "name": "bloodgate stream c500",
+     "clients": 500,
+     "ok": 3000,
+     "failed": 0,
+     "rps": 461.4869938819778,
+     "samples": 150000,
+     "p50_us": 62,
+     "p90_us": 143,
+     "p99_us": 280,
+     "p999_us": 579,
+     "ttft_p50_us": 151.541,
+     "ttft_p99_us": 832.25,
+     "cpu_s": 1.39,
+     "cpu_s_per_1k": 0.4633,
+     "peak_mem_mb": 12.0,
+     "quotable": true
+    }
+   }
+  }
+ ],
+ "servers": {
+  "bloodgate": {
+   "start_s": 0.0173,
+   "idle_mem_mb": 1.58
+  },
+  "litellm-py1": {
+   "start_s": 5.381,
+   "idle_mem_mb": 777.0,
+   "workers": 1
+  },
+  "litellm-rust": {
+   "start_s": 7.376,
+   "idle_mem_mb": 1008.0,
+   "workers": 1
+  },
+  "bloodgate-vk": {
+   "start_s": 0.0249,
+   "idle_mem_mb": 1.56
+  },
+  "litellm-py1-pg": {
+   "start_s": 11.956,
+   "idle_mem_mb": 814.0,
+   "workers": 1
+  },
+  "bloodgate-tls": {
+   "start_s": 0.0238,
+   "idle_mem_mb": 1.8
+  }
+ },
+ "discarded_rounds": 0,
+ "startup": {
+  "launches": 50,
+  "p50_ms": 2.81,
+  "p99_ms": 3.96,
+  "max_ms": 3.96
+ },
+ "summary": {
+  "stream200": {
+   "bloodgate": {
+    "rps": [
+     184.57794133298205,
+     184.5637162301813,
+     184.61894091584202
+    ],
+    "p50_us": [
+     131,
+     94,
+     181
+    ],
+    "p99_us": [
+     910,
+     550,
+     1239
+    ],
+    "ttft_p50_us": [
+     296.375,
+     274.25,
+     366.5
+    ],
+    "cpu_s_per_1k": [
+     1.15,
+     1.0917,
+     1.3667
+    ],
+    "peak_mem_mb": [
+     12.0,
+     5.28,
+     13.0
+    ],
+    "failed": [
+     0,
+     0,
+     0
+    ],
+    "added_p50_us": [
+     62,
+     14,
+     85
+    ],
+    "added_p99_us": [
+     296,
+     47,
+     613
+    ],
+    "any_failed": false
+   },
+   "bloodgate-vk": {
+    "rps": [
+     184.58266850168337,
+     184.57090067149437,
+     184.58934448296498
+    ],
+    "p50_us": [
+     126,
+     114,
+     149
+    ],
+    "p99_us": [
+     671,
+     539,
+     1211
+    ],
+    "ttft_p50_us": [
+     275.166,
+     229.625,
+     366.708
+    ],
+    "cpu_s_per_1k": [
+     1.1167,
+     0.9417,
+     1.3
+    ],
+    "peak_mem_mb": [
+     6.02,
+     5.53,
+     6.12
+    ],
+    "failed": [
+     0,
+     0,
+     0
+    ],
+    "added_p50_us": [
+     53,
+     38,
+     61
+    ],
+    "added_p99_us": [
+     379,
+     -87,
+     720
+    ],
+    "any_failed": false
+   },
+   "direct": {
+    "rps": [
+     184.59276254514361,
+     184.10381085270575,
+     184.61465680760296
+    ],
+    "p50_us": [
+     76,
+     64,
+     96
+    ],
+    "p99_us": [
+     626,
+     254,
+     716
+    ],
+    "ttft_p50_us": [
+     252.625,
+     217.916,
+     259.667
+    ],
+    "failed": [
+     0,
+     0,
+     0
+    ],
+    "any_failed": false
+   },
+   "litellm-py1": {
+    "rps": [
+     61.8088165260075,
+     57.76054105533802,
+     62.413690662374364
+    ],
+    "p50_us": [
+     47638,
+     44825,
+     55882
+    ],
+    "p99_us": [
+     470675,
+     451370,
+     485288
+    ],
+    "ttft_p50_us": [
+     739702.125,
+     643899.792,
+     914933.792
+    ],
+    "cpu_s_per_1k": [
+     15.2822,
+     15.1007,
+     16.235
+    ],
+    "peak_mem_mb": [
+     909.0,
+     908.0,
+     909.0
+    ],
+    "failed": [
+     0,
+     0,
+     74
+    ],
+    "added_p50_us": [
+     47562,
+     44731,
+     55818
+    ],
+    "added_p99_us": [
+     470049,
+     450654,
+     484797
+    ],
+    "any_failed": true
+   },
+   "litellm-py1-pg": {
+    "rps": [
+     54.0501644798615,
+     52.40980844715802,
+     54.81606713883033
+    ],
+    "p50_us": [
+     68377,
+     61001,
+     72873
+    ],
+    "p99_us": [
+     569110,
+     559941,
+     638254
+    ],
+    "ttft_p50_us": [
+     1056357.708,
+     895738.791,
+     1090927.916
+    ],
+    "cpu_s_per_1k": [
+     18.0412,
+     17.6531,
+     18.2368
+    ],
+    "peak_mem_mb": [
+     997.0,
+     953.0,
+     1008.0
+    ],
+    "failed": [
+     0,
+     0,
+     18
+    ],
+    "added_p50_us": [
+     68281,
+     60907,
+     72804
+    ],
+    "added_p99_us": [
+     568856,
+     559310,
+     637763
+    ],
+    "any_failed": true
+   }
+  },
+  "json64": {
+   "bloodgate": {
+    "rps": [
+     59868.87429067982,
+     54507.568398281444,
+     65976.997322873
+    ],
+    "p50_us": [
+     956.75,
+     910.042,
+     984.5
+    ],
+    "p99_us": [
+     1997.209,
+     1680.584,
+     3587.125
+    ],
+    "ttft_p50_us": [
+     -1,
+     -1,
+     -1
+    ],
+    "cpu_s_per_1k": [
+     0.022,
+     0.0205,
+     0.0227
+    ],
+    "failed": [
+     0,
+     0,
+     0
+    ],
+    "added_p50_us": [
+     600.75,
+     560.375,
+     634.375
+    ],
+    "added_p99_us": [
+     478.1680000000001,
+     176.20900000000006,
+     1924.833
+    ],
+    "any_failed": false
+   },
+   "bloodgate-vk": {
+    "rps": [
+     52689.07194213755,
+     49968.408801562284,
+     62465.2157892302
+    ],
+    "p50_us": [
+     1006.666,
+     938.833,
+     1167.417
+    ],
+    "p99_us": [
+     2481.75,
+     1919.166,
+     3144.333
+    ],
+    "ttft_p50_us": [
+     -1,
+     -1,
+     -1
+    ],
+    "cpu_s_per_1k": [
+     0.0239,
+     0.0211,
+     0.0262
+    ],
+    "failed": [
+     0,
+     0,
+     0
+    ],
+    "added_p50_us": [
+     650.666,
+     589.1659999999999,
+     826.2089999999998
+    ],
+    "added_p99_us": [
+     1000.6669999999999,
+     400.125,
+     1482.0410000000002
+    ],
+    "any_failed": false
+   },
+   "direct": {
+    "rps": [
+     152377.87117325695,
+     145892.71462981327,
+     154816.91102757325
+    ],
+    "p50_us": [
+     349.667,
+     341.208,
+     356
+    ],
+    "p99_us": [
+     1519.041,
+     1481.083,
+     1662.292
+    ],
+    "ttft_p50_us": [
+     -1,
+     -1,
+     -1
+    ],
+    "failed": [
+     0,
+     0,
+     0
+    ],
+    "any_failed": false
+   },
+   "litellm-py1": {
+    "rps": [
+     186.56252445365894,
+     178.91442303969887,
+     194.12639934541687
+    ],
+    "p50_us": [
+     332937.917,
+     321978.75,
+     351442.209
+    ],
+    "p99_us": [
+     742228.834,
+     698273.959,
+     911039.292
+    ],
+    "ttft_p50_us": [
+     -1,
+     -1,
+     -1
+    ],
+    "cpu_s_per_1k": [
+     5.3856,
+     5.1724,
+     5.6325
+    ],
+    "failed": [
+     0,
+     0,
+     0
+    ],
+    "added_p50_us": [
+     332587.792,
+     321637.5,
+     351101.001
+    ],
+    "added_p99_us": [
+     740747.751,
+     696754.9180000001,
+     909377.0
+    ],
+    "any_failed": false
+   },
+   "litellm-py1-pg": {
+    "rps": [
+     139.29208971810556,
+     125.83554474980956,
+     147.06512711901087
+    ],
+    "p50_us": [
+     441264.917,
+     434374.416,
+     479384.791
+    ],
+    "p99_us": [
+     1009064.458,
+     957347.75,
+     1262529.958
+    ],
+    "ttft_p50_us": [
+     -1,
+     -1,
+     -1
+    ],
+    "cpu_s_per_1k": [
+     7.2635,
+     6.87,
+     7.9779
+    ],
+    "failed": [
+     0,
+     0,
+     0
+    ],
+    "added_p50_us": [
+     440923.70900000003,
+     434024.749,
+     479028.791
+    ],
+    "added_p99_us": [
+     1007583.375,
+     955843.375,
+     1260867.6660000002
+    ],
+    "any_failed": false
+   }
+  },
+  "messages200": {
+   "bloodgate": {
+    "rps": [
+     184.59195089440865,
+     184.56981952329463,
+     184.60087924629613
+    ],
+    "p50_us": [
+     167,
+     110,
+     179
+    ],
+    "p99_us": [
+     562,
+     473,
+     595
+    ],
+    "ttft_p50_us": [
+     351.958,
+     186.459,
+     367.5
+    ],
+    "cpu_s_per_1k": [
+     1.0917,
+     0.5083,
+     1.2833
+    ],
+    "peak_mem_mb": [
+     12.0,
+     5.92,
+     13.0
+    ],
+    "failed": [
+     0,
+     0,
+     0
+    ],
+    "added_p50_us": [
+     98,
+     31,
+     102
+    ],
+    "added_p99_us": [
+     248,
+     93,
+     317
+    ],
+    "any_failed": false
+   },
+   "direct": {
+    "rps": [
+     184.58904282182957,
+     184.5861939842807,
+     184.60435686231773
+    ],
+    "p50_us": [
+     77,
+     65,
+     79
+    ],
+    "p99_us": [
+     315,
+     278,
+     380
+    ],
+    "ttft_p50_us": [
+     237.708,
+     188.708,
+     252
+    ],
+    "failed": [
+     0,
+     0,
+     0
+    ],
+    "any_failed": false
+   },
+   "litellm-rust": {
+    "rps": [
+     184.4421012612497,
+     184.3693885673787,
+     184.4975533511929
+    ],
+    "p50_us": [
+     89,
+     68,
+     102
+    ],
+    "p99_us": [
+     909,
+     534,
+     1485
+    ],
+    "ttft_p50_us": [
+     554.875,
+     533.084,
+     621.75
+    ],
+    "cpu_s_per_1k": [
+     2.4333,
+     2.275,
+     2.6083
+    ],
+    "peak_mem_mb": [
+     1058.0,
+     1052.0,
+     1065.0
+    ],
+    "failed": [
+     0,
+     0,
+     0
+    ],
+    "added_p50_us": [
+     16,
+     -4,
+     24
+    ],
+    "added_p99_us": [
+     529,
+     254,
+     1170
+    ],
+    "any_failed": false
+   }
+  },
+  "messages_json64": {
+   "bloodgate": {
+    "rps": [
+     58096.37128965574,
+     49616.0369881367,
+     62792.557773133
+    ],
+    "p50_us": [
+     998.042,
+     950.666,
+     1130.667
+    ],
+    "p99_us": [
+     2581.333,
+     1764.542,
+     2810.542
+    ],
+    "ttft_p50_us": [
+     -1,
+     -1,
+     -1
+    ],
+    "cpu_s_per_1k": [
+     0.0225,
+     0.0214,
+     0.0264
+    ],
+    "failed": [
+     0,
+     0,
+     0
+    ],
+    "added_p50_us": [
+     638.125,
+     602.0840000000001,
+     716.7079999999999
+    ],
+    "added_p99_us": [
+     483.875,
+     159.33399999999983,
+     811.374
+    ],
+    "any_failed": false
+   },
+   "direct": {
+    "rps": [
+     141798.67779121973,
+     120626.49295963414,
+     150555.77428041294
+    ],
+    "p50_us": [
+     360.916,
+     347.166,
+     413.959
+    ],
+    "p99_us": [
+     1769.959,
+     1605.208,
+     2256.708
+    ],
+    "ttft_p50_us": [
+     -1,
+     -1,
+     -1
+    ],
+    "failed": [
+     0,
+     0,
+     0
+    ],
+    "any_failed": false
+   },
+   "litellm-rust": {
+    "rps": [
+     3314.8338909966146,
+     1183.5870190992214,
+     3516.401986814426
+    ],
+    "p50_us": [
+     18682.708,
+     17784.292,
+     41998.292
+    ],
+    "p99_us": [
+     35820.292,
+     32118.875,
+     308665.25
+    ],
+    "ttft_p50_us": [
+     -1,
+     -1,
+     -1
+    ],
+    "cpu_s_per_1k": [
+     0.7494,
+     0.7052,
+     1.355
+    ],
+    "failed": [
+     0,
+     0,
+     0
+    ],
+    "added_p50_us": [
+     18270.874,
+     17437.126,
+     41637.376000000004
+    ],
+    "added_p99_us": [
+     33563.584,
+     30425.0,
+     306895.291
+    ],
+    "any_failed": false
+   }
+  },
+  "stream500": {
+   "bloodgate": {
+    "rps": [
+     461.4869938819778,
+     461.4547104902149,
+     461.49501298997546
+    ],
+    "p50_us": [
+     60,
+     57,
+     63
+    ],
+    "p99_us": [
+     310,
+     258,
+     633
+    ],
+    "ttft_p50_us": [
+     139.5,
+     136.5,
+     168.458
+    ],
+    "cpu_s_per_1k": [
+     0.4633,
+     0.46,
+     0.4967
+    ],
+    "peak_mem_mb": [
+     12.0,
+     11.0,
+     13.0
+    ],
+    "failed": [
+     0,
+     0,
+     0
+    ],
+    "added_p50_us": [
+     13,
+     3,
+     20
+    ],
+    "added_p99_us": [
+     63,
+     7,
+     416
+    ],
+    "any_failed": false
+   },
+   "direct": {
+    "rps": [
+     461.49322930907573,
+     461.4736747522914,
+     461.50643121711033
+    ],
+    "p50_us": [
+     47,
+     37,
+     57
+    ],
+    "p99_us": [
+     217,
+     168,
+     282
+    ],
+    "ttft_p50_us": [
+     139.792,
+     120.916,
+     180.75
+    ],
+    "failed": [
+     0,
+     0,
+     0
+    ],
+    "any_failed": false
+   }
+  },
+  "tls200": {
+   "bloodgate": {
+    "rps": [
+     184.59420714436686,
+     184.54874715752655,
+     184.60024620239443
+    ],
+    "p50_us": [
+     148,
+     97,
+     193
+    ],
+    "p99_us": [
+     677,
+     469,
+     733
+    ],
+    "ttft_p50_us": [
+     316.667,
+     244.625,
+     416.916
+    ],
+    "cpu_s_per_1k": [
+     1.2,
+     1.0083,
+     1.7083
+    ],
+    "peak_mem_mb": [
+     22.0,
+     10.0,
+     23.0
+    ],
+    "failed": [
+     0,
+     0,
+     0
+    ],
+    "added_p50_us": [
+     69,
+     49,
+     107
+    ],
+    "added_p99_us": [
+     323,
+     -265,
+     355
+    ],
+    "any_failed": false
+   },
+   "direct": {
+    "rps": [
+     184.57346394950142,
+     183.7543247969983,
+     184.59034184007595
+    ],
+    "p50_us": [
+     67,
+     48,
+     86
+    ],
+    "p99_us": [
+     360,
+     322,
+     734
+    ],
+    "ttft_p50_us": [
+     225.334,
+     209.916,
+     266.708
+    ],
+    "failed": [
+     0,
+     0,
+     0
+    ],
+    "any_failed": false
+   }
+  },
+  "tls500": {
+   "bloodgate": {
+    "rps": [
+     461.47927092922953,
+     461.4705277521165,
+     461.4831042971869
+    ],
+    "p50_us": [
+     59,
+     55,
+     64
+    ],
+    "p99_us": [
+     232,
+     214,
+     320
+    ],
+    "ttft_p50_us": [
+     133.25,
+     128.792,
+     146.5
+    ],
+    "cpu_s_per_1k": [
+     0.5267,
+     0.5067,
+     0.5333
+    ],
+    "peak_mem_mb": [
+     22.0,
+     20.0,
+     23.0
+    ],
+    "failed": [
+     0,
+     0,
+     0
+    ],
+    "any_failed": false
+   }
+  },
+  "tls_json64": {
+   "bloodgate": {
+    "rps": [
+     56829.68965026295,
+     47366.76711221886,
+     58123.927267363215
+    ],
+    "p50_us": [
+     1059.166,
+     1018.917,
+     1182.584
+    ],
+    "p99_us": [
+     1952.792,
+     1812.541,
+     3564.25
+    ],
+    "ttft_p50_us": [
+     -1,
+     -1,
+     -1
+    ],
+    "cpu_s_per_1k": [
+     0.0237,
+     0.023,
+     0.0271
+    ],
+    "failed": [
+     0,
+     0,
+     0
+    ],
+    "any_failed": false
+   }
+  }
+ }
+}

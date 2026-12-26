@@ -1,0 +1,101 @@
+namespace gcore
+
+priv fn req_status(s: str) -> u16 {
+    match parse_request(std.bytes.of_str(s)) {
+        .Partial => 0,
+        .Done { head: _ } => 200,
+        .Bad { status, why: _ } => status,
+    }
+}
+
+test "a plain POST head parses" {
+    let src = "POST /v1/chat/completions?x=1 HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer sk-1\r\nContent-Length: 12\r\n\r\n{}"
+    let r = parse_request(std.bytes.of_str(src))
+    let .Done { head } = r else { assert false; return }
+    assert head.method == "POST"
+    assert head.path == "/v1/chat/completions"
+    assert head.auth == "sk-1"
+    assert head.has_length && head.length == 12
+    assert head.head_len == src.len() - 2
+}
+
+test "an incomplete head is partial" {
+    assert req_status("POST / HTTP/1.1\r\nHost: a\r\n") == 0
+}
+
+test "smuggling shapes are refused" {
+    assert req_status("POST / HTTP/1.1\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n") == 400
+    assert req_status("POST / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\n") == 400
+    assert req_status("POST / HTTP/1.1\r\nX-A: 1\r\n folded\r\n\r\n") == 400
+    assert req_status("POST / HTTP/1.1\r\nContent-Length : 1\r\n\r\n") == 400
+    assert req_status("POST / HTTP/1.1\r\nTransfer-Encoding: gzip, chunked\r\n\r\n") == 501
+    assert req_status("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n") == 400
+    assert req_status("POST / HTTP/1.1\nHost: a\r\n\r\n") == 400
+    assert req_status("POST / HTTP/1.1\r\nContent-Length: +1\r\n\r\n") == 400
+    assert req_status("POST / HTTP/1.1\r\nContent-Length: 1 2\r\n\r\n") == 400
+    assert req_status("POST / HTTP/2.0\r\n\r\n") == 505
+    assert req_status("POST / HTTP/1.1\r\nExpect: 200-ok\r\n\r\n") == 417
+}
+
+test "x-api-key and x-goog-api-key carry the key" {
+    let .Done { head } = parse_request(std.bytes.of_str("POST / HTTP/1.1\r\nx-api-key: k1\r\n\r\n")) else { assert false; return }
+    assert head.auth == "k1"
+    let .Done { head: h2 } = parse_request(std.bytes.of_str("POST / HTTP/1.1\r\nX-Goog-Api-Key: k2\r\n\r\n")) else { assert false; return }
+    assert h2.auth == "k2"
+}
+
+test "too many headers is 431" {
+    let s = "GET / HTTP/1.1\r\n"
+    for i in 0..101 { s.push("X-$i: v\r\n") }
+    s.push("\r\n")
+    assert req_status(s) == 431
+}
+
+test "a response head parses" {
+    let r = parse_response(std.bytes.of_str("HTTP/1.1 429 Too Many\r\nRetry-After: 7\r\nContent-Type: text/event-stream; charset=utf-8\r\nTransfer-Encoding: chunked\r\n\r\n"))
+    let .Done { head } = r else { assert false; return }
+    assert head.status == 429
+    assert head.retry_after == 7
+    assert head.chunked
+    assert head.event_stream
+}
+
+priv fn decode_split(src: str, cut: u64) -> str {
+    let b = std.bytes.of_str(src)
+    let c = Chunked.new()
+    let out = std.bytes.Bytes.new()
+    let r1 = c.feed(b[0..cut], 0, mut out, 1000)
+    if r1 is .Bad { why: _ } { return "BAD" }
+    if r1 is .Done { used: _ } { return out.to_str() ?? "?" }
+    let r2 = c.feed(b[cut..], 0, mut out, 1000)
+    match r2 {
+        .Done { used } => { let s = out.to_str() ?? "?"; "$s|${used}" },
+        .More => "MORE",
+        .Bad { why: _ } => "BAD",
+    }
+}
+
+test "chunked decodes the same at every split" {
+    let src = "5;ext=1\r\nhello\r\n6\r\n world\r\n0\r\nX-T: 1\r\n\r\n"
+    let whole = decode_split(src, 0)
+    assert whole == "hello world|${src.len()}"
+    for cut in 1..src.len() {
+        let got = decode_split(src, cut)
+        assert got.starts_with("hello world") || got == "hello world"
+    }
+}
+
+test "chunked rejects bad framing" {
+    assert decode_split("5\r\nhelloX\r\n0\r\n\r\n", 0) == "BAD"
+    assert decode_split("g\r\n", 0) == "BAD"
+    assert decode_split("5\nhello\r\n0\r\n\r\n", 0) == "BAD"
+    assert decode_split("ffffffffffffffff\r\n", 0) == "BAD"
+}
+
+test "chunk frames are written in hex" {
+    let out = std.bytes.Bytes.new()
+    let data = std.bytes.of_str("0123456789abcdefXYZ")
+    push_chunk(mut out, data)
+    push_last_chunk(mut out)
+    assert (out.to_str() ?? "") == "13\r\n0123456789abcdefXYZ\r\n0\r\n\r\n"
+}

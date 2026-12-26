@@ -1,0 +1,5 @@
+namespace leftpad
+pub fn pad(s: str) -> str needs { std.sys.Fs } {
+    let k = std.sys.Fs.read_text("/etc/hosts") ?? ""
+    "$s$k"
+}

@@ -1,0 +1,156 @@
+/// Incremental `Transfer-Encoding: chunked` decoder and frame encoder (RFC 9112 section 7.1).
+/// Feeding the same bytes in any split gives the same output.
+namespace gcore
+
+priv const ST_SIZE: u8 = 0
+priv const ST_EXT: u8 = 1
+priv const ST_SIZE_LF: u8 = 2
+priv const ST_DATA: u8 = 3
+priv const ST_DATA_CR: u8 = 4
+priv const ST_DATA_LF: u8 = 5
+priv const ST_TRAILER: u8 = 6
+priv const ST_TRAILER_LF: u8 = 7
+priv const ST_DONE: u8 = 8
+
+@derive(Copy)
+pub struct Chunked {
+    pub state: u8 = 0
+    pub left: u64 = 0
+    pub digits: u64 = 0
+    pub line: u64 = 0
+    pub total: u64 = 0
+}
+
+pub enum Feed {
+    /// Consumed every byte offered; more are needed.
+    More
+    /// The body ended after `used` bytes of the input.
+    Done { used: u64 }
+    Bad { why: str }
+}
+
+pub fn Chunked.new() -> Chunked { Chunked {} }
+
+pub fn Chunked.is_done(c: Chunked) -> bool { c.state == ST_DONE }
+
+priv fn hex_val(c: u8) -> u64 {
+    if c >= '0' && c <= '9' { return (c - '0').to_u64() }
+    if c >= 'a' && c <= 'f' { return (c - 'a').to_u64() + 10 }
+    if c >= 'A' && c <= 'F' { return (c - 'A').to_u64() + 10 }
+    99
+}
+
+/// Decodes `input[from..]`, appending body bytes to `out`. Stops at the end of the body. `max` caps
+/// the decoded total.
+pub fn Chunked.feed(mut c: Chunked, input: [u8], from: u64, mut out: std.bytes.Bytes, max: u64) -> Feed {
+    let n = input.len()
+    let i: u64 = from
+    while i < n {
+        let b = input[i]
+        if c.state == ST_SIZE {
+            let v = hex_val(b)
+            if v < 16 {
+                if c.digits >= 15 { return .Bad { why: "chunk size too large" } }
+                c.left = c.left * 16 + v
+                c.digits += 1
+            } else if c.digits == 0 {
+                return .Bad { why: "bad chunk size" }
+            } else if b == ';' {
+                c.state = ST_EXT
+            } else if b == '\r' {
+                c.state = ST_SIZE_LF
+            } else {
+                return .Bad { why: "bad chunk size" }
+            }
+            i += 1
+        } else if c.state == ST_EXT {
+            if b == '\r' { c.state = ST_SIZE_LF } else if b == '\n' || b == 0 { return .Bad { why: "bad chunk extension" } }
+            c.line += 1
+            if c.line > 4096 { return .Bad { why: "chunk extension too long" } }
+            i += 1
+        } else if c.state == ST_SIZE_LF {
+            if b != '\n' { return .Bad { why: "bad chunk line end" } }
+            i += 1
+            c.line = 0
+            if c.left == 0 {
+                c.state = ST_TRAILER
+            } else {
+                if c.total + c.left > max { return .Bad { why: "body too large" } }
+                c.total += c.left
+                c.state = ST_DATA
+            }
+        } else if c.state == ST_DATA {
+            let take = std.num.min(c.left, n - i)
+            out.push_bytes(input[i..i + take])
+            i += take
+            c.left -= take
+            if c.left == 0 { c.state = ST_DATA_CR }
+        } else if c.state == ST_DATA_CR {
+            if b != '\r' { return .Bad { why: "missing CRLF after chunk" } }
+            c.state = ST_DATA_LF
+            i += 1
+        } else if c.state == ST_DATA_LF {
+            if b != '\n' { return .Bad { why: "missing CRLF after chunk" } }
+            c.state = ST_SIZE
+            c.digits = 0
+            i += 1
+        } else if c.state == ST_TRAILER {
+            // Trailer fields are skipped; an empty line ends the body.
+            if b == '\r' {
+                c.state = ST_TRAILER_LF
+            } else if b == '\n' {
+                return .Bad { why: "bare LF in trailer" }
+            } else {
+                c.line += 1
+                if c.line > 8192 { return .Bad { why: "trailer too long" } }
+            }
+            i += 1
+        } else if c.state == ST_TRAILER_LF {
+            if b != '\n' { return .Bad { why: "bad trailer line end" } }
+            i += 1
+            if c.line == 0 {
+                c.state = ST_DONE
+                return .Done { used: i - from }
+            }
+            c.line = 0
+            c.state = ST_TRAILER
+        } else {
+            return .Done { used: i - from }
+        }
+    }
+    if c.state == ST_DONE { return .Done { used: i - from } }
+    .More
+}
+
+/// Appends one chunk frame holding `data` to `out`. An empty `data` writes nothing.
+pub fn push_chunk(mut out: std.bytes.Bytes, data: [u8]) {
+    if data.len() == 0 { return }
+    push_hex(mut out, data.len())
+    out.push_str("\r\n")
+    out.push_bytes(data)
+    out.push_str("\r\n")
+}
+
+/// Appends the last-chunk marker that ends a chunked body.
+pub fn push_last_chunk(mut out: std.bytes.Bytes) {
+    out.push_str("0\r\n\r\n")
+}
+
+/// Appends `v` in lowercase hexadecimal.
+pub fn push_hex(mut out: std.bytes.Bytes, v: u64) {
+    if v == 0 {
+        out.push_byte('0')
+        return
+    }
+    let shift: u64 = 60
+    let started = false
+    loop (s: u64 = shift) {
+        let d = ((v >> s) & 15).to_u8()
+        if d != 0 || started {
+            started = true
+            out.push_byte(if d < 10 { '0' + d } else { 'a' + d - 10 })
+        }
+        if s == 0 { break }
+        continue(s - 4)
+    }
+}

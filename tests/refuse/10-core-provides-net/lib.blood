@@ -1,0 +1,7 @@
+namespace leftpad
+priv fn inner() -> u16 needs { std.sys.Net } {
+    let l = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(2130706433), 0), std.sys.ListenOptions {}) catch { _ => return 0 }
+    std.sys.Net.close_quiet(move l)
+    1
+}
+pub fn leak() -> u16 { provide { std.sys.Net.Live } { inner() } }

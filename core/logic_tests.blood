@@ -1,0 +1,171 @@
+namespace gcore
+
+priv const CFG: str = """
+model_list:
+  - model_name: gpt-4o
+    litellm_params:
+      model: openai/gpt-4o
+      api_key: os.environ/OPENAI_API_KEY
+      api_base: https://api.openai.com/v1
+      weight: 3
+      order: 1
+      rpm: 600
+      tpm: 200000
+      timeout: 60
+    model_info: { input_cost_per_token: 0.0000025, output_cost_per_token: 0.00001 }
+  - model_name: claude
+    litellm_params: { model: anthropic/claude-sonnet-4-5, api_key: os.environ/ANTHROPIC_API_KEY }
+  - model_name: local
+    litellm_params: { model: ollama_chat/qwen3:0.6b, api_base: "http://127.0.0.1:11434" }
+router_settings:
+  routing_strategy: simple-shuffle
+  num_retries: 2
+  allowed_fails: 3
+  cooldown_time: 5
+  fallbacks: [ { gpt-4o: [ claude ] } ]
+litellm_settings: { drop_params: true }
+general_settings: { master_key: os.environ/LITELLM_MASTER_KEY }
+bloodgate:
+  keys:
+    - { name: team-a, hash: "sha256:0000000000000000000000000000000000000000000000000000000000000001", models: [ gpt-4o ], rpm: 1000, tpm: 200000, max_budget: 50 }
+"""
+
+priv fn cfg_err(s: str) -> str {
+    try { let _ = parse_config(std.bytes.of_str(s))?; "ok" } catch { ConfigError { msg } => msg }
+}
+
+test "the plan's sample config parses" {
+    let c = try { parse_config(std.bytes.of_str(CFG))? } catch { ConfigError { msg } => { assert msg == ""; return } }
+    assert c.deployments.len() == 3
+    let d = c.deployments[0]
+    assert d.group == "gpt-4o" && d.model == "gpt-4o" && d.prefix == "openai"
+    assert d.tls && d.host == "api.openai.com" && d.port == 443 && d.base == "/v1"
+    assert d.weight == 3 && d.order == 1 && d.rpm == 600 && d.tpm == 200000 && d.timeout_s == 60
+    assert d.price.input == 2_500_000 && d.price.output == 10_000_000
+    assert d.key_ref == "os.environ/OPENAI_API_KEY"
+    let a = c.deployments[1]
+    assert a.provider == Provider.Anthropic && a.host == "api.anthropic.com" && a.base == ""
+    assert a.priced && a.price.input == 3_000_000
+    let o = c.deployments[2]
+    assert !o.tls && o.port == 11434 && o.base == "/v1" && o.model == "qwen3:0.6b"
+    assert c.groups.len() == 3 && c.hosts.len() == 3
+    assert c.fallbacks.len() == 1 && c.fallbacks[0].to[0] == "claude"
+    assert c.drop_params && c.master_ref == "os.environ/LITELLM_MASTER_KEY"
+    assert c.keys.len() == 1 && c.keys[0].budget_nano == 50_000_000_000
+}
+
+test "safety settings stop startup unless allowed" {
+    let base = "model_list:\n  - model_name: m\n    litellm_params: { model: openai/m }\n"
+    let bad = "${base}litellm_settings:\n  callbacks: [ my_guard ]\n"
+    assert cfg_err(bad).contains("changes safety behavior")
+    let ok = "${base}litellm_settings:\n  callbacks: [ my_guard ]\nbloodgate: { allow_unsupported: true }\n"
+    assert cfg_err(ok) == "ok"
+    assert cfg_err("${base}guardrails: [ x ]\n").contains("changes safety behavior")
+}
+
+test "config errors name the problem" {
+    assert cfg_err("model_list: []\n").contains("non-empty")
+    assert cfg_err("model_list:\n  - model_name: m\n    litellm_params: { model: bedrock/x }\n").contains("not supported")
+    assert cfg_err("model_list:\n  - model_name: m\n    litellm_params: { model: openai/m }\n  - model_name: m\n    model_name: n\n").contains("YAML")
+    assert cfg_err("model_list:\n  - model_name: m\n    litellm_params: { model: openai/m }\nrouter_settings: { fallbacks: [ { m: [ nope ] } ] }\n").contains("nope")
+}
+
+test "decimal prices parse without floats" {
+    assert parse_pico("3E-7") == .Some(300_000)
+    assert parse_pico("0.0000025") == .Some(2_500_000)
+    assert parse_pico("2.5e-06") == .Some(2_500_000)
+    assert parse_pico("1e-12") == .Some(1)
+    assert parse_pico("4e-13") == .Some(0)
+    assert parse_pico("5e-13") == .Some(1)
+    assert parse_pico("50") == .Some(50_000_000_000_000)
+    assert parse_pico("-1").is_none() && parse_pico("1.2.3").is_none() && parse_pico("e5").is_none() && parse_pico("").is_none()
+    assert parse_nano("12.5") == .Some(12_500_000_000)
+}
+
+test "spend rounds once per request" {
+    let p = Price { input: 2_500_000, output: 10_000_000 }
+    let u = Usage { input: 10, output: 2 }
+    assert cost_pico(p, u) == 45_000_000
+    assert pico_to_nano(45_000_000) == 45_000
+    assert pico_to_nano(1_499) == 1 && pico_to_nano(1_500) == 2
+    let b = std.bytes.Bytes.new()
+    push_dollars(mut b, 45_000)
+    assert (b.to_str() ?? "") == "0.000045000"
+}
+
+test "key hashes round trip and are found" {
+    let t = key_hash_text("sk-abc")
+    let .Some(h) = parse_key_hash(t) else { assert false; return }
+    let other = parse_key_hash("sha256:0000000000000000000000000000000000000000000000000000000000000001") ?? [0; 32]
+    let v: Vec<[u8; 32]> = [other, h]
+    v.sort_by { a, b => if cmp_hash(a, b) < 0 { Ordering.Less } else if cmp_hash(a, b) > 0 { Ordering.Greater } else { Ordering.Equal } }
+    assert find_hash(v, h).is_some()
+    assert find_hash(v, std.crypto.sha256(std.bytes.of_str("sk-abd"))).is_none()
+    assert parse_key_hash("sha256:zz").is_none()
+}
+
+priv fn ins(s: str) -> Inspect { inspect(std.bytes.of_str(s)) }
+
+test "body inspection finds model and stream" {
+    let r = ins(r#"{"model":"gpt-4o","stream":true,"messages":[{"role":"user","content":"\"model\":\"x\""}]}"#)
+    assert r.status == 0 && r.model == "gpt-4o" && r.stream && !r.include_usage
+    let r2 = ins(r#"{"stream_options":{"include_usage":true},"model":"m","stream":true}"#)
+    assert r2.status == 0 && r2.include_usage
+}
+
+test "duplicate and escaped top-level fields are refused" {
+    assert ins(r#"{"model":"a","model":"b"}"#).status == 400
+    assert ins(r#"{"model":"a","stream":true,"stream":false}"#).status == 400
+    assert ins(r#"{"model":"a","\u006dodel":"b"}"#).status == 400
+    assert ins(r#"{"model":"a","max_tokens":1,"max_tokens":2}"#).status == 400
+    assert ins(r#"{"model":"a",}"#).status == 400
+    assert ins(r#"["model"]"#).status == 400
+    assert ins(r#"{"messages":[]}"#).status == 400
+}
+
+priv fn rw(s: str, add: bool) -> str {
+    let b = std.bytes.of_str(s)
+    let r = inspect(b)
+    let out = std.bytes.Bytes.new()
+    rewrite_relay(b, r, "up-model", add, mut out)
+    out.to_str() ?? "?"
+}
+
+test "relay rewrite swaps model and asks for usage" {
+    assert rw(r#"{"model":"gpt-4o","stream":true}"#, true) == r#"{"model":"up-model","stream":true,"stream_options":{"include_usage":true}}"#
+    assert rw(r#"{"model":"gpt-4o","stream_options":{"include_usage":false},"stream":true}"#, true) == r#"{"model":"up-model","stream_options":{"include_usage":true},"stream":true}"#
+    assert rw(r#"{"stream_options":{},"model":"gpt-4o"}"#, true) == r#"{"stream_options":{"include_usage":true},"model":"up-model"}"#
+    assert rw(r#" { "model" : "gpt-4o" } "#, false) == r#" { "model" : "up-model" } "#
+}
+
+test "sse events split on blank lines" {
+    let s = std.bytes.of_str("data: a\n\ndata: b\r\n\r\nevent: x\ndata: c\n\ndata: d")
+    let e1 = event_end(s, 0, s.len())
+    assert e1 == 9
+    let e2 = event_end(s, e1, s.len())
+    assert e2 == 20
+    let e3 = event_end(s, e2, s.len())
+    let (ds, de) = field_range(s, e2, e3, "data")
+    assert std.bytes.eq(s[ds..de], b"c")
+    let (es, ee) = field_range(s, e2, e3, "event")
+    assert std.bytes.eq(s[es..ee], b"x")
+    assert event_end(s, e3, s.len()) == INCOMPLETE
+    let t = std.bytes.of_str("data: x\n\n")
+    assert event_end(t, 0, t.len()) == t.len()
+}
+
+test "usage is read from the real usage key only" {
+    let fake = std.bytes.of_str(r#"{"choices":[{"delta":{"content":"\"usage\":{\"prompt_tokens\":999}"}}],"usage":null}"#)
+    assert !has_usage_object(fake, 0, fake.len())
+    assert !openai_usage(fake).seen
+    let real = std.bytes.of_str(r#"{"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":2}}}"#)
+    assert has_usage_object(real, 0, real.len())
+    let u = openai_usage(real)
+    assert u.seen && u.input == 10 && u.cache_read == 2 && u.output == 5
+    assert choices_empty(real) && !choices_empty(fake)
+    let a = anthropic_usage(std.bytes.of_str(r#"{"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":1,"cache_read_input_tokens":3}}}"#))
+    assert a.input == 10 && a.output == 1 && a.cache_read == 3
+    let d = anthropic_usage(std.bytes.of_str(r#"{"type":"message_delta","usage":{"output_tokens":50}}"#))
+    let m = merge_usage(a, d)
+    assert m.input == 10 && m.output == 50 && m.cache_read == 3
+}

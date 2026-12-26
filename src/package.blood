@@ -1,0 +1,11 @@
+Package {
+    name: "bloodgate"
+    src: "."
+    entry: "bloodgate.main"
+    caps: [.Clock, .Env, .Net, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "gcore", caps: [] }
+        Dep { name: "tls", caps: [] }
+        Dep { name: "tls.io", caps: [.Net] }
+    ]
+}

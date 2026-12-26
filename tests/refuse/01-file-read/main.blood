@@ -1,0 +1,6 @@
+namespace refuse
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let s = std.sys.Fs.read_text("/etc/hosts") ?? "x"
+    std.sys.Stdio.eprintln(s)
+    0
+}

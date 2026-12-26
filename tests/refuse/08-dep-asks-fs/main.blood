@@ -1,0 +1,5 @@
+namespace refuse
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(leftpad.pad("x"))
+    0
+}

@@ -1,0 +1,10 @@
+Package {
+    name: "gcore"
+    src: "."
+    caps: []
+    deps: [Dep { name: "yaml", source: .Blood }]
+    batches: [
+        Batch { name: "gcore", include: ["core/*.blood"], exclude: ["core/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["core/*_tests.blood"] }
+    ]
+}

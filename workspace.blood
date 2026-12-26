@@ -1,0 +1,4 @@
+Workspace {
+    members: ["src", "core", "pkg/tls", "pkg/tls/io"]
+    toolchain: "0.0.22"
+}

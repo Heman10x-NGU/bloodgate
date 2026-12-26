@@ -1,0 +1,126 @@
+/// Runtime tables shared by every reactor. The layout is fixed at startup; only atomics change.
+namespace bloodgate
+
+pub const M_REQUESTS: u64 = 0
+pub const M_ERRORS: u64 = 1
+pub const M_STREAMS: u64 = 2
+pub const M_OPEN_STREAMS: u64 = 3
+pub const M_RETRIES: u64 = 4
+pub const M_FALLBACKS: u64 = 5
+pub const M_UNPRICED: u64 = 6
+pub const M_LOG_DROPPED: u64 = 7
+pub const M_CONN_NEW: u64 = 8
+pub const M_CONN_REUSED: u64 = 9
+pub const M_CLIENT_GONE: u64 = 10
+pub const M_BROKEN: u64 = 11
+pub const M_REJECTED: u64 = 12
+pub const M_ESTIMATED: u64 = 13
+pub const M_COUNT: u64 = 14
+
+pub struct DepState {
+    pub rpm: gcore.Bucket
+    pub tpm: gcore.Bucket
+    pub breaker: gcore.Breaker
+    pub requests: std.sync.Atomic<u64>
+    pub failures: std.sync.Atomic<u64>
+    pub spend_nano: std.sync.Atomic<u64>
+    pub input: std.sync.Atomic<u64>
+    pub output: std.sync.Atomic<u64>
+}
+
+pub fn DepState.new() -> DepState {
+    DepState {
+        rpm: gcore.Bucket.new(), tpm: gcore.Bucket.new(), breaker: gcore.Breaker.new(),
+        requests: std.sync.Atomic.new(0u64), failures: std.sync.Atomic.new(0u64), spend_nano: std.sync.Atomic.new(0u64),
+        input: std.sync.Atomic.new(0u64), output: std.sync.Atomic.new(0u64),
+    }
+}
+
+pub struct KeyState {
+    pub rpm: gcore.Bucket
+    pub tpm: gcore.Bucket
+    pub spend_nano: std.sync.Atomic<u64>
+    pub requests: std.sync.Atomic<u64>
+}
+
+pub fn KeyState.new(offset: u64) -> KeyState {
+    KeyState { rpm: gcore.Bucket.new(), tpm: gcore.Bucket.new(), spend_nano: std.sync.Atomic.new(offset), requests: std.sync.Atomic.new(0u64) }
+}
+
+/// Up to 8 IPv4 addresses per upstream host. A stored value is the address bits plus one, so 0
+/// means empty.
+pub struct HostState {
+    pub addrs: Vec<std.sync.Atomic<u64>>
+    pub count: std.sync.Atomic<u64>
+    pub refresh: std.sync.Atomic<u64>
+}
+
+pub fn HostState.new() -> HostState {
+    HostState { addrs: std.Vec.zeroed_atomic_u64(8), count: std.sync.Atomic.new(0u64), refresh: std.sync.Atomic.new(0u64) }
+}
+
+pub struct State {
+    pub deps: Vec<DepState>
+    pub keys: Vec<KeyState>
+    pub master: KeyState
+    pub hosts: Vec<HostState>
+    pub metrics: Vec<std.sync.Atomic<u64>>
+    pub draining: std.sync.Atomic<u64>
+    pub reactors_live: std.sync.Atomic<u64>
+    pub dns_ready: std.sync.Atomic<u64>
+    pub inflight_bytes: std.sync.Atomic<u64>
+}
+
+/// Immutable settings, fixed at startup.
+pub struct Rt {
+    pub cfg: gcore.Config
+    pub master: [u8; 32]
+    pub has_master: bool
+    pub roots_pem: str
+    pub reactors: u64
+    pub listen_ip: u32
+    pub listen_port: u16
+    pub max_body: u64
+    pub max_inflight: u64
+}
+
+// Atomics cannot be called through a `Vec` index, so these helpers borrow one element.
+pub fn bump(a: std.sync.Atomic<u64>, n: u64) { let _ = a.fetch_add(n, .Relaxed) }
+pub fn drop_by(a: std.sync.Atomic<u64>, n: u64) { let _ = a.fetch_sub(n, .Relaxed) }
+pub fn read(a: std.sync.Atomic<u64>) -> u64 { a.load(.Relaxed) }
+pub fn set(a: std.sync.Atomic<u64>, v: u64) { a.store(v, .Release) }
+
+pub fn metric(st: State, m: u64, n: u64) { bump(st.metrics[m], n) }
+
+pub fn is_draining(st: State) -> bool { st.draining.load(.Acquire) != 0 }
+
+/// Adds `nano` to the key's spend: the master key when `key` is negative.
+pub fn key_spend_add(st: State, key: i64, nano: u64) {
+    if key >= 0 { bump(st.keys[key.to_u64()].spend_nano, nano) } else { bump(st.master.spend_nano, nano) }
+}
+
+pub fn key_spent(st: State, key: i64) -> u64 {
+    if key >= 0 { read(st.keys[key.to_u64()].spend_nano) } else { read(st.master.spend_nano) }
+}
+
+/// One address for `host`, rotating by `turn`. 0 when none is known.
+pub fn host_addr(h: HostState, turn: u64) -> u32 {
+    let n = h.count.load(.Acquire)
+    if n == 0 { return 0 }
+    let v = read(h.addrs[turn % std.num.min(n, 8)])
+    if v == 0 { return 0 }
+    (v - 1).to_u32()
+}
+
+pub fn host_publish(h: HostState, ips: Vec<u32>) {
+    let n = std.num.min(ips.len(), 8)
+    for i in 0..n { set(h.addrs[i], ips[i].to_u64() + 1) }
+    h.count.store(n, .Release)
+}
+
+/// Lends one deployment's counters; a `let` of `st.deps[d]` would need a clone.
+pub fn dep_state(st: State, d: u64) -> view DepState { st.deps[d] }
+
+pub fn host_state(st: State, h: u64) -> view HostState { st.hosts[h] }
+
+pub fn key_state(st: State, k: u64) -> view KeyState { st.keys[k] }

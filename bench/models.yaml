@@ -1,0 +1,8 @@
+# The one model list both gateways are generated from (bench/run.py). MOCK_PORT is filled in at run
+# time. Both bloodgate and LiteLLM read the LiteLLM format, so the generated model lists are the same.
+- model_name: mock
+  model: openai/mock
+  api_base: http://127.0.0.1:MOCK_PORT/v1
+- model_name: claude-mock
+  model: anthropic/claude-mock
+  api_base: http://127.0.0.1:MOCK_PORT

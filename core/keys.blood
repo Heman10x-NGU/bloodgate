@@ -1,0 +1,66 @@
+/// Virtual key hashing and lookup. The config stores only SHA-256 hashes of keys.
+namespace gcore
+
+/// Parses `sha256:<64 hex digits>`.
+pub fn parse_key_hash(s: str) -> Option<[u8; 32]> {
+    let b = std.bytes.of_str(s.trim())
+    if b.len() != 71 || !std.bytes.starts_with(b, b"sha256:") { return .None }
+    let out: [u8; 32] = [0; 32]
+    for i in 0..32 {
+        let hi = hex_nibble(b[7 + i * 2])
+        let lo = hex_nibble(b[8 + i * 2])
+        if hi > 15 || lo > 15 { return .None }
+        out[i] = hi * 16 + lo
+    }
+    .Some(out)
+}
+
+priv fn hex_nibble(c: u8) -> u8 {
+    if c >= '0' && c <= '9' { return c - '0' }
+    if c >= 'a' && c <= 'f' { return c - 'a' + 10 }
+    if c >= 'A' && c <= 'F' { return c - 'A' + 10 }
+    99
+}
+
+/// Lowercase hex of `d`.
+pub fn hex_of(d: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(d.len() * 2)
+    for i in 0..d.len() {
+        let hi = d[i] >> 4
+        let lo = d[i] & 15
+        out.push_byte(if hi < 10 { '0' + hi } else { 'a' + hi - 10 })
+        out.push_byte(if lo < 10 { '0' + lo } else { 'a' + lo - 10 })
+    }
+    out.to_str() ?? ""
+}
+
+/// `sha256:<hex>` of the key text.
+pub fn key_hash_text(key: str) -> str {
+    let d = std.crypto.sha256(std.bytes.of_str(key))
+    "sha256:${hex_of(d)}"
+}
+
+/// Compares two 32-byte hashes (not constant time; used only for ordering).
+pub fn cmp_hash(a: [u8; 32], b: [u8; 32]) -> i64 {
+    for i in 0..32 {
+        if a[i] < b[i] { return -1 }
+        if a[i] > b[i] { return 1 }
+    }
+    0
+}
+
+/// Index of `h` in `sorted` (sorted ascending by `cmp_hash`), confirmed with a constant-time compare.
+pub fn find_hash(sorted: Vec<[u8; 32]>, h: [u8; 32]) -> Option<u64> {
+    let lo: u64 = 0
+    let hi: u64 = sorted.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let c = cmp_hash(sorted[mid], h)
+        if c == 0 {
+            if std.crypto.ct_eq(sorted[mid], h) { return .Some(mid) }
+            return .None
+        }
+        if c < 0 { lo = mid + 1 } else { hi = mid }
+    }
+    .None
+}

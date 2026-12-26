@@ -1,0 +1,85 @@
+/// Strict HTTP/1.1 response head parser for upstream replies.
+namespace gcore
+
+pub struct RespHead {
+    pub status: u16 = 0
+    pub head_len: u64 = 0
+    pub has_length: bool = false
+    pub length: u64 = 0
+    pub chunked: bool = false
+    pub close: bool = false
+    pub encoded: bool = false
+    pub event_stream: bool = false
+    pub retry_after: u64 = 0
+    pub content_type: str = ""
+    pub request_id: str = ""
+}
+
+pub enum RespParse {
+    Partial
+    Done { head: RespHead }
+    Bad { why: str }
+}
+
+/// Parses the response head at the start of `b`. `1xx` heads are reported like any other.
+pub fn parse_response(b: [u8]) -> RespParse {
+    let n = b.len()
+    let limit = std.num.min(n, HEAD_MAX)
+    let end = find_head_end(b, limit)
+    if end == limit {
+        if n >= HEAD_MAX { return .Bad { why: "upstream head too large" } }
+        return .Partial
+    }
+    let le = std.bytes.find(b, 0, end + 2, b"\r\n")
+    // "HTTP/1.x NNN reason"
+    if le < 12 || !(span_is(b, 0, 9, "HTTP/1.1 ") || span_is(b, 0, 9, "HTTP/1.0 ")) { return .Bad { why: "bad status line" } }
+    let .Some(code) = span_u64(b, 9, 12) else { return .Bad { why: "bad status code" } }
+    if le > 12 && b[12] != ' ' { return .Bad { why: "bad status line" } }
+    let h = RespHead { status: code.to_u16(), head_len: end + 4, close: span_is(b, 0, 9, "HTTP/1.0 ") }
+    let te_seen = false
+    let count: u64 = 0
+    let at: u64 = le + 2
+    while at < end + 2 {
+        let c0 = b[at]
+        if c0 == ' ' || c0 == '\t' { return .Bad { why: "folded header" } }
+        let eol = std.bytes.find(b, at, end + 2, b"\r\n")
+        count += 1
+        if count > HEADERS_MAX { return .Bad { why: "too many headers" } }
+        let colon = std.bytes.find_byte(b, at, eol, ':')
+        if colon == eol || colon == at { return .Bad { why: "malformed header" } }
+        for i in at..colon { if !is_tchar(b[i]) { return .Bad { why: "malformed header name" } } }
+        let vs: u64 = colon + 1
+        while vs < eol && (b[vs] == ' ' || b[vs] == '\t') { vs += 1 }
+        let ve: u64 = eol
+        while ve > vs && (b[ve - 1] == ' ' || b[ve - 1] == '\t') { ve -= 1 }
+        for i in vs..ve {
+            let c = b[i]
+            if (c < ' ' && c != '\t') || c == 127 { return .Bad { why: "control byte in header" } }
+        }
+        if span_is(b, at, colon, "content-length") {
+            if h.has_length { return .Bad { why: "repeated Content-Length" } }
+            let .Some(v) = span_u64(b, vs, ve) else { return .Bad { why: "bad Content-Length" } }
+            h.has_length = true
+            h.length = v
+        } else if span_is(b, at, colon, "transfer-encoding") {
+            if te_seen { return .Bad { why: "repeated Transfer-Encoding" } }
+            te_seen = true
+            if !span_is(b, vs, ve, "chunked") { return .Bad { why: "unsupported transfer coding" } }
+            h.chunked = true
+        } else if span_is(b, at, colon, "connection") {
+            if span_is(b, vs, ve, "close") { h.close = true }
+        } else if span_is(b, at, colon, "content-encoding") {
+            if !span_is(b, vs, ve, "identity") { h.encoded = true }
+        } else if span_is(b, at, colon, "content-type") {
+            h.content_type = span_text(b, vs, ve)
+            h.event_stream = ve - vs >= 17 && span_is(b, vs, vs + 17, "text/event-stream")
+        } else if span_is(b, at, colon, "retry-after") {
+            h.retry_after = span_u64(b, vs, ve) ?? 0
+        } else if span_is(b, at, colon, "x-request-id") || span_is(b, at, colon, "request-id") {
+            h.request_id = span_text(b, vs, ve)
+        }
+        at = eol + 2
+    }
+    if h.chunked && h.has_length { return .Bad { why: "both Transfer-Encoding and Content-Length" } }
+    .Done { head: h }
+}

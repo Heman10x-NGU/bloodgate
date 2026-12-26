@@ -1,0 +1,5 @@
+namespace refuse
+pub fn main() -> u8 needs { std.os.Libc } {
+    std.os.print("x") ?? ()
+    0
+}

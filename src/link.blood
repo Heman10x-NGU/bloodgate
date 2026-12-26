@@ -1,0 +1,252 @@
+/// One upstream TLS transport per slot. Plain sockets are held by raw descriptor in the slot;
+/// TLS objects are linear (closed exactly once), so they live in this table and are moved out,
+/// used, and put back.
+namespace bloodgate
+
+pub linear enum Link {
+    Empty,
+    Shake { hs: tls.io.Handshake },
+    Tls { stream: tls.io.Stream },
+}
+
+/// Moves link `i` out of the table and leaves `Empty` in its place.
+pub fn take(mut v: Vec<Link>, i: u64) -> Link {
+    v.push(Link.Empty)
+    let last = v.len() - 1
+    v.swap(i, last)
+    v.pop() ?? Link.Empty
+}
+
+/// Puts `l` into slot `i`, closing whatever was there.
+pub fn put(mut v: Vec<Link>, i: u64, move l: Link) needs { std.sys.Net } {
+    v.push(move l)
+    let last = v.len() - 1
+    v.swap(i, last)
+    let old = v.pop() ?? Link.Empty
+    close_link(move old)
+}
+
+pub fn close_link(move l: Link) needs { std.sys.Net } {
+    match move l {
+        .Empty => (),
+        .Shake { hs } => hs.close(),
+        .Tls { stream } => stream.close(),
+    }
+}
+
+/// Closes link `i` and leaves `Empty`.
+pub fn close_at(mut v: Vec<Link>, i: u64) needs { std.sys.Net } {
+    let l = take(mut v, i)
+    close_link(move l)
+}
+
+/// Moves link `i` of `from` into the empty link `j` of `to`.
+pub fn move_link(mut from: Vec<Link>, i: u64, mut to: Vec<Link>, j: u64) needs { std.sys.Net } {
+    let l = take(mut from, i)
+    put(mut to, j, move l)
+}
+
+pub fn is_empty_link(v: Vec<Link>, i: u64) -> bool {
+    match v[i] {
+        .Empty => true,
+        _ => false,
+    }
+}
+
+/// What one handshake step did.
+pub enum Shake {
+    /// Still handshaking; watch for writes when `write` is true.
+    Waiting { write: bool }
+    Open
+    Failed { why: str }
+}
+
+/// Advances the handshake in link `i`.
+pub fn shake_step(mut v: Vec<Link>, i: u64) -> Shake needs { std.sys.Net } {
+    match move take(mut v, i) {
+        .Shake { hs } => {
+            let r: Result<tls.io.Drive, tls.Error> = try { .Ok(hs.advance()?) } catch { e => .Err(e) }
+            match move r {
+                .Ok(d) => match move d {
+                    .Waiting { hs: h } => {
+                        let w = h.wants_write()
+                        put(mut v, i, Link.Shake { hs: move h })
+                        .Waiting { write: w }
+                    },
+                    .Open { stream } => {
+                        put(mut v, i, Link.Tls { stream: move stream })
+                        .Open
+                    },
+                },
+                // The caller reports one fixed message, so the error text is not built.
+                .Err(_) => .Failed { why: "" },
+            }
+        },
+        other => {
+            put(mut v, i, move other)
+            .Failed { why: "no handshake" }
+        },
+    }
+}
+
+/// Result of moving bytes through a link: `n` bytes moved, and whether the transport is now
+/// blocked, ended cleanly, or failed.
+@derive(Copy)
+pub struct Io {
+    pub n: u64 = 0
+    pub blocked: bool = false
+    pub ended: bool = false
+    pub failed: bool = false
+}
+
+/// Writes as much of `tx[from..]` as the TLS stream in link `i` takes.
+pub fn tls_write(mut v: Vec<Link>, i: u64, data: [u8]) -> Io needs { std.sys.Net } {
+    match move take(mut v, i) {
+        .Tls { stream } => {
+            let out = Io {}
+            let s1 = loop (s: tls.io.Stream = stream) {
+                if out.n >= data.len() { break s }
+                if s.wants_write() {
+                    let f = s.flush()
+                    match f {
+                        .Done => (),
+                        .Pending => { out.blocked = true; break s },
+                        .Failed { error: _ } => { out.failed = true; break s },
+                    }
+                }
+                let (s2, fl) = s.write(data[out.n..])
+                match fl {
+                    .Moved { n } => { out.n += n; continue(s2) },
+                    .Blocked => { out.blocked = true; break s2 },
+                    .Ended => { out.ended = true; break s2 },
+                    .Failed { error: _ } => { out.failed = true; break s2 },
+                }
+            }
+            if !out.failed && !out.blocked && s1.wants_write() {
+                match s1.flush() {
+                    .Done => (),
+                    .Pending => out.blocked = true,
+                    .Failed { error: _ } => out.failed = true,
+                }
+            }
+            put(mut v, i, Link.Tls { stream: move s1 })
+            out
+        },
+        other => {
+            put(mut v, i, move other)
+            Io { failed: true }
+        },
+    }
+}
+
+/// Flushes queued ciphertext in link `i`. `blocked` means more remains.
+pub fn tls_flush(mut v: Vec<Link>, i: u64) -> Io needs { std.sys.Net } {
+    match move take(mut v, i) {
+        .Tls { stream } => {
+            let out = Io {}
+            if stream.wants_write() {
+                match stream.flush() {
+                    .Done => (),
+                    .Pending => out.blocked = true,
+                    .Failed { error: _ } => out.failed = true,
+                }
+            }
+            put(mut v, i, Link.Tls { stream: move stream })
+            out
+        },
+        other => {
+            put(mut v, i, move other)
+            Io { failed: true }
+        },
+    }
+}
+
+/// Reads decrypted bytes from link `i` into `into` until the socket blocks, the peer ends, or
+/// `max` bytes have arrived. Reading on until blocked matters: decrypted records can sit inside
+/// the TLS object where the poller cannot see them.
+pub fn tls_read(mut v: Vec<Link>, i: u64, mut into: std.bytes.Bytes, mut scratch: std.bytes.Bytes, max: u64) -> Io needs { std.sys.Net } {
+    match move take(mut v, i) {
+        .Tls { stream } => {
+            let out = Io {}
+            let start = into.len()
+            let s1 = loop (s: tls.io.Stream = stream) {
+                if into.len() - start >= max { break s }
+                scratch.clear()
+                let (s2, fl) = s.read(mut scratch)
+                into.push_bytes(scratch.view_of())
+                match fl {
+                    .Moved { n: _ } => continue(s2),
+                    .Blocked => { out.blocked = true; break s2 },
+                    .Ended => { out.ended = true; break s2 },
+                    .Failed { error: _ } => { out.failed = true; break s2 },
+                }
+            }
+            out.n = into.len() - start
+            put(mut v, i, Link.Tls { stream: move s1 })
+            out
+        },
+        other => {
+            put(mut v, i, move other)
+            Io { failed: true }
+        },
+    }
+}
+
+pub fn tls_wants_write(v: Vec<Link>, i: u64) -> bool {
+    match v[i] {
+        .Tls { stream } => stream.wants_write(),
+        .Shake { hs } => hs.wants_write(),
+        .Empty => false,
+    }
+}
+
+/// Starts a client handshake on raw socket `fd` in link `i`.
+pub fn start_tls(mut v: Vec<Link>, i: u64, client: tls.Client, fd: i32, seed: [u8; 32], now: std.time.Timestamp) needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    let hs = tls.io.Handshake.from_client_manual(client, move f, seed, now)
+    put(mut v, i, Link.Shake { hs: move hs })
+}
+
+/// One plain send of `tx[from..]`. `n` bytes went out; `blocked` when the socket is full.
+pub fn plain_send(fd: i32, tx: std.bytes.Bytes, from: u64) -> Io needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    let r: Io = try { Io { n: std.sys.Net.send_from(f, tx, from)? } } catch {
+        std.sys.IoError { kind, path: _ } => if kind is .WouldBlock { Io { blocked: true } } else { Io { failed: true } },
+    }
+    let _ = std.os.into_raw(move f)
+    r
+}
+
+/// Reads plain bytes until the socket blocks or ends, or `max` bytes arrive.
+/// One recv asks for at most this much.
+pub const READ_CHUNK: u64 = 16_384
+
+/// Reads into the reactor's shared `scratch` buffer, then copies only the bytes that arrived.
+/// `recv_upto` reserves its whole request in the target, so reading straight into a slot buffer
+/// would leave 16 KB of spare capacity on every open stream.
+pub fn plain_recv(fd: i32, mut into: std.bytes.Bytes, mut scratch: std.bytes.Bytes, max: u64) -> Io needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    let out = Io {}
+    while out.n < max {
+        scratch.clear()
+        let r: i64 = try {
+            let n = std.sys.Net.recv_upto(f, mut scratch, std.num.min(READ_CHUNK, max - out.n))?
+            into.push_bytes(scratch.view_of())
+            n.to_i64()
+        } catch {
+            std.sys.IoError { kind, path: _ } => if kind is .WouldBlock { -1 } else { -2 },
+        }
+        if r == 0 { out.ended = true; break }
+        if r == -1 { out.blocked = true; break }
+        if r == -2 { out.failed = true; break }
+        out.n += r.to_u64()
+    }
+    let _ = std.os.into_raw(move f)
+    out
+}
+
+pub fn close_raw(fd: i32) needs { std.sys.Net } {
+    if fd < 0 { return }
+    let f = std.os.from_raw(fd)
+    std.sys.Net.close_quiet(move f)
+}

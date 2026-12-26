@@ -1,0 +1,43 @@
+namespace gcore
+
+test "a burst is admitted, then refused" {
+    let b = Bucket.new()
+    std.test.assert_eq("first", admit(b, 1000, 10, 15), true)
+    std.test.assert_eq("second", admit(b, 1000, 10, 15), true)
+    std.test.assert_eq("third", admit(b, 1000, 10, 15), false)
+}
+
+test "rpm admits a burst of exactly rpm" {
+    let b = Bucket.new()
+    let now: u64 = 1_000_000_000_000
+    let n: u64 = 0
+    for _ in 0..20 { if admit_rpm(b, now, 5) { n += 1 } }
+    assert n == 5
+    // A minute later the bucket is full again.
+    let m: u64 = 0
+    for _ in 0..20 { if admit_rpm(b, now + MINUTE_NS, 5) { m += 1 } }
+    assert m == 5
+}
+
+test "tpm closes after a minute of debt and reopens" {
+    let b = Bucket.new()
+    let now: u64 = 1_000_000_000_000
+    assert tpm_open(b, now, 1000)
+    charge_tpm(b, now, 1000, 1500)
+    assert !tpm_open(b, now, 1000)
+    assert tpm_open(b, now + MINUTE_NS, 1000)
+}
+
+test "the breaker opens after allowed fails and lets one probe through" {
+    let br = Breaker.new()
+    let now: u64 = 5 * MINUTE_NS
+    breaker_fail(br, now, 2, 5_000_000_000)
+    assert breaker_allows(br, now, 5_000_000_000)
+    breaker_fail(br, now, 2, 5_000_000_000)
+    assert !breaker_allows(br, now + 1, 5_000_000_000)
+    let later = now + 6_000_000_000
+    assert breaker_allows(br, later, 5_000_000_000)
+    assert !breaker_allows(br, later, 5_000_000_000)
+    breaker_ok(br)
+    assert breaker_allows(br, later, 5_000_000_000)
+}

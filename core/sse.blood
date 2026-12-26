@@ -1,0 +1,126 @@
+/// Server-Sent Events scanning and token usage extraction.
+namespace gcore
+
+/// Returned by `event_end` when the event is not complete yet.
+pub const INCOMPLETE: u64 = 18446744073709551615
+
+/// Index just after the blank line that ends the event starting at `from`, or `INCOMPLETE`.
+/// Accepts LF and CRLF line ends.
+pub fn event_end(b: [u8], from: u64, to: u64) -> u64 {
+    let i: u64 = from
+    while i < to {
+        let nl = std.bytes.find_byte(b, i, to, '\n')
+        if nl == to { return INCOMPLETE }
+        let j = nl + 1
+        if j < to && b[j] == '\n' { return j + 1 }
+        if j + 1 < to && b[j] == '\r' && b[j + 1] == '\n' { return j + 2 }
+        if j < to && b[j] == '\r' && j + 1 >= to { return INCOMPLETE }
+        i = j
+    }
+    INCOMPLETE
+}
+
+/// The value range of the first line in `b[from..to]` that starts with `field` and a colon, with one
+/// optional leading space removed. `(0, 0)` when there is none.
+pub fn field_range(b: [u8], from: u64, to: u64, field: str) -> (u64, u64) {
+    let f = std.bytes.of_str(field)
+    let i: u64 = from
+    while i < to {
+        let nl = std.bytes.find_byte(b, i, to, '\n')
+        let le: u64 = if nl > i && b[nl - 1] == '\r' { nl - 1 } else { nl }
+        if le - i > f.len() && std.bytes.eq(b[i..i + f.len()], f) && b[i + f.len()] == ':' {
+            let vs: u64 = i + f.len() + 1
+            let s: u64 = if vs < le && b[vs] == ' ' { vs + 1 } else { vs }
+            return (s, le)
+        }
+        if nl >= to { break }
+        i = nl + 1
+    }
+    (0, 0)
+}
+
+/// Token counts for one request. Anthropic-style input excludes cached tokens.
+@derive(Copy)
+pub struct Usage {
+    pub input: u64 = 0
+    pub output: u64 = 0
+    pub cache_read: u64 = 0
+    pub cache_write: u64 = 0
+    pub seen: bool = false
+}
+
+/// Whether `b[from..to]` contains the bytes `"usage":` followed by an object. Inside a JSON string
+/// the quote would be escaped, so this sequence is a real key.
+pub fn has_usage_object(b: [u8], from: u64, to: u64) -> bool {
+    let k = std.bytes.find(b, from, to, b"\"usage\":")
+    if k == to { return false }
+    let v = skip_ws(b, k + 8)
+    v < to && b[v] == '{'
+}
+
+priv fn opt_u64_in(c: std.json.Cursor, key: str) -> u64 {
+    try { c.opt_u64(key)? ?? 0 } catch { std.json.Bad { .. } => 0 }
+}
+
+/// Reads OpenAI usage from the top-level `usage` of the JSON object `j`. `prompt_tokens` includes
+/// cached tokens, so they are split out to match the Anthropic shape.
+pub fn openai_usage(j: [u8]) -> Usage {
+    try {
+        let c = std.json.Cursor.new(j)
+        let .Some(u) = c.opt_field("usage")? else { return Usage {} }
+        if (u.kind()? is .Null) { return Usage {} }
+        let prompt = opt_u64_in(u, "prompt_tokens")
+        let out = opt_u64_in(u, "completion_tokens")
+        let cached: u64 = match u.opt_field("prompt_tokens_details")? {
+            .Some(d) => if (d.kind()? is .Object) { opt_u64_in(d, "cached_tokens") } else { 0 },
+            .None => 0,
+        }
+        let cr = std.num.min(cached, prompt)
+        Usage { input: prompt - cr, output: out, cache_read: cr, seen: true }
+    } catch { std.json.Bad { .. } => Usage {} }
+}
+
+/// Reads Anthropic usage from `usage` (a reply or `message_delta`) or `message.usage`
+/// (`message_start`). Values in later events are running totals, so callers overwrite.
+pub fn anthropic_usage(j: [u8]) -> Usage {
+    try {
+        let c = std.json.Cursor.new(j)
+        let u: std.json.Cursor = match c.opt_field("usage")? {
+            .Some(x) => x,
+            .None => match c.opt_field("message")? {
+                .Some(m) => (m.opt_field("usage")?) ?? return Usage {},
+                .None => return Usage {},
+            },
+        }
+        if !(u.kind()? is .Object) { return Usage {} }
+        Usage {
+            input: opt_u64_in(u, "input_tokens"),
+            output: opt_u64_in(u, "output_tokens"),
+            cache_read: opt_u64_in(u, "cache_read_input_tokens"),
+            cache_write: opt_u64_in(u, "cache_creation_input_tokens"),
+            seen: true,
+        }
+    } catch { std.json.Bad { .. } => Usage {} }
+}
+
+/// Whether the top-level `choices` of the JSON object `j` is an empty array.
+pub fn choices_empty(j: [u8]) -> bool {
+    try {
+        let c = std.json.Cursor.new(j)
+        let .Some(ch) = c.opt_field("choices")? else { return false }
+        if !(ch.kind()? is .Array) { return false }
+        ch.next_elem()?.is_none()
+    } catch { std.json.Bad { .. } => false }
+}
+
+/// Merges a later Anthropic usage reading: nonzero fields overwrite.
+pub fn merge_usage(a: Usage, b: Usage) -> Usage {
+    if !b.seen { return a }
+    Usage {
+        input: if b.input > 0 { b.input } else { a.input },
+        output: if b.output > 0 { b.output } else { a.output },
+        cache_read: if b.cache_read > 0 { b.cache_read } else { a.cache_read },
+        cache_write: if b.cache_write > 0 { b.cache_write } else { a.cache_write },
+        seen: true,
+    }
+}

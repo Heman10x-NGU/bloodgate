@@ -1,0 +1,295 @@
+/// Startup, the `keygen` and `check` commands, and the resolver and logger tasks.
+namespace bloodgate
+
+pub const VERSION: str = "0.1.0"
+
+pub const TLS_WARNING: str = "bloodgate: WARNING: https upstreams use the TLS 1.3 package that ships with Blood 0.0.22, which its authors label EARLY PRE-ALPHA and UNAUDITED. For production, point api_base at http:// on a local, audited TLS proxy. See SECURITY.md."
+
+priv fn eprint(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(s) }
+
+priv fn out(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(std.bytes.of_str(s)) ?? () }
+
+/// The value of `os.environ/NAME`, or the literal text.
+priv fn resolve_ref(r: str) -> str needs { std.sys.Env } {
+    if r.starts_with("os.environ/") {
+        let name = r[11..].clone()
+        return std.sys.Env.var(name) ?? ""
+    }
+    r.clone()
+}
+
+priv fn mask(s: str) -> str {
+    if s.is_empty() { return "(none)" }
+    if s.len() <= 8 { return "****" }
+    let tail = s[s.len() - 4..].clone()
+    "****$tail"
+}
+
+priv fn parse_listen(s: str) -> Option<(u32, u16)> {
+    let colon = s.find(":") ?? return .None
+    let ip = std.sys.Ipv4Addr.parse(s[0..colon].clone()) ?? return .None
+    let port = std.num.parse_u64(s[colon + 1..].clone()) ?? 0
+    if port == 0 || port > 65535 { return .None }
+    .Some((ip.bits(), port.to_u16()))
+}
+
+priv fn keygen() -> u8 needs { std.sys.Random, std.sys.Stdio } {
+    let raw = std.sys.Random.bytes(24) catch { std.os.Errno { .. } => { eprint("bloodgate: no randomness available"); return 1 } }
+    let key = "sk-bg-${gcore.hex_of(raw)}"
+    out("key:  $key\nhash: ${gcore.key_hash_text(key)}\n")
+    out("Put the hash in `bloodgate.keys[].hash`. The key itself is shown once and stored nowhere.\n")
+    0
+}
+
+/// Reads the whole config from stdin, up to 8 MB.
+priv fn read_stdin() -> Option<std.bytes.Bytes> needs { std.sys.Stdio } {
+    let b = std.bytes.Bytes.new()
+    while true {
+        let n = std.sys.Stdio.read_in(mut b) catch { std.sys.IoError { .. } => return .None }
+        if n == 0 { break }
+        if b.len() > 8_388_608 { return .None }
+    }
+    .Some(b)
+}
+
+/// Fills in API keys from the environment. Returns false when a required key is missing.
+priv fn resolve_secrets(mut rt: Rt) -> bool needs { std.sys.Env, std.sys.Stdio } {
+    for i in 0..rt.cfg.deployments.len() {
+        let r = rt.cfg.deployments[i].key_ref.clone()
+        if r.is_empty() { continue }
+        let v = resolve_ref(r)
+        if v.is_empty() {
+            rt.cfg.warnings.push("model_list[$i]: `$r` is not set; requests to this deployment will go without a key")
+        } else if !r.starts_with("os.environ/") {
+            rt.cfg.warnings.push("model_list[$i]: api_key is written in the config; prefer `os.environ/NAME`")
+        }
+        rt.cfg.deployments[i].api_key = v
+    }
+    let m = rt.cfg.master_ref.clone()
+    if !m.is_empty() {
+        let v = resolve_ref(m)
+        if v.is_empty() {
+            eprint("bloodgate: general_settings.master_key refers to `$m`, which is not set")
+            return false
+        }
+        rt.master = std.crypto.sha256(std.bytes.of_str(v))
+        rt.has_master = true
+    }
+    if !rt.has_master && rt.cfg.keys.is_empty() {
+        rt.cfg.warnings.push("no master key and no virtual keys: every model request will get 401")
+    }
+    true
+}
+
+/// Names joined with ", ".
+priv fn list(v: Vec<str>) -> str {
+    let b = std.bytes.Bytes.new()
+    for i in 0..v.len() {
+        if i > 0 { b.push_str(", ") }
+        b.push_str(v[i])
+    }
+    b.to_str() ?? ""
+}
+
+priv fn print_table(rt: Rt) needs { std.sys.Stdio } {
+    out("bloodgate $VERSION: config is valid\n\n")
+    out("deployments:\n")
+    for d in rt.cfg.deployments {
+        let scheme = if d.tls { "https" } else { "http" }
+        let keytxt: str = if d.key_ref.starts_with("os.environ/") {
+            "${d.key_ref} (${if d.api_key.is_empty() { "NOT SET" } else { "set" }})"
+        } else { mask(d.api_key) }
+        out("  [${d.id}] ${d.group} -> ${d.prefix}/${d.model} at $scheme://${d.host}:${d.port}${d.base}\n")
+        out("       key ${keytxt}, weight ${gcore.weight_of(d)}, order ${d.order}, rpm ${d.rpm}, tpm ${d.tpm}, timeout ${d.timeout_s}s\n")
+        let pin = std.bytes.Bytes.new()
+        gcore.push_dollars(mut pin, gcore.pico_to_nano(d.price.input * 1_000_000))
+        let pout = std.bytes.Bytes.new()
+        gcore.push_dollars(mut pout, gcore.pico_to_nano(d.price.output * 1_000_000))
+        let priced: str = if d.priced { "$$${pin.to_str() ?? ""} in / $$${pout.to_str() ?? ""} out per 1M tokens" } else { "NO PRICE (requests are counted as unpriced)" }
+        out("       price $priced\n")
+    }
+    out("\nkeys:\n")
+    out("  master: ${if rt.has_master { "set" } else { "none" }}\n")
+    for k in rt.cfg.keys {
+        let models = if k.models.is_empty() { "all models" } else { list(k.models) }
+        let bud = std.bytes.Bytes.new()
+        gcore.push_dollars(mut bud, k.budget_nano)
+        out("  ${k.name}: $models, rpm ${k.rpm}, tpm ${k.tpm}, budget $$${bud.to_str() ?? ""}\n")
+    }
+    out("\nrouter: num_retries ${rt.cfg.num_retries}, allowed_fails ${rt.cfg.allowed_fails}, cooldown ${rt.cfg.cooldown_s}s\n")
+    for f in rt.cfg.fallbacks { out("  fallback ${f.from} -> ${list(f.to)}\n") }
+}
+
+/// Looks up every upstream host now and every 30 s, and early when a reactor asks.
+priv fn resolver(rt: Rt, st: State) needs { std.sys.Dns, std.sys.Clock } {
+    let last: Vec<u64> = []
+    for _ in rt.cfg.hosts { last.push(0) }
+    let first = true
+    while true {
+        let now = std.sys.Clock.now()
+        for h in 0..rt.cfg.hosts.len() {
+            let hs = host_state(st, h)
+            let due = first || now - last[h] >= 30 * SECOND || (read(hs.refresh) != 0 && now - last[h] >= 2 * SECOND)
+            if !due { continue }
+            last[h] = now
+            set(hs.refresh, 0)
+            let name = rt.cfg.hosts[h].name.clone()
+            let lit = std.sys.Ipv4Addr.parse(name) ?? std.sys.Ipv4Addr.UNSPECIFIED
+            if lit.bits() != 0 {
+                host_publish(hs, [lit.bits()])
+                continue
+            }
+            let got = std.sys.Dns.resolve(name) ?? []
+            let ips: Vec<u32> = []
+            for a in got {
+                if !a.contains(".") { continue }
+                let ip = std.sys.Ipv4Addr.parse(a) ?? std.sys.Ipv4Addr.UNSPECIFIED
+                let o = ip.octets()
+                // Cloud machines expose credentials at 169.254.0.0/16.
+                if ip.bits() == 0 || (o[0] == 169 && o[1] == 254) { continue }
+                if ips.len() < 8 { ips.push(ip.bits()) }
+            }
+            // A failed lookup keeps the last good addresses.
+            if ips.len() > 0 { host_publish(hs, ips) }
+        }
+        if first {
+            first = false
+            st.dns_ready.store(1, .Release)
+        }
+        if read(st.reactors_live) == 0 { break }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+}
+
+/// Drains spend records to stdout. Reactors never write to stdout themselves, because it can block.
+priv fn logger(st: State, log: std.sync.Channel<str>) needs { std.sys.Stdio } {
+    let batch: Vec<str> = []
+    while true {
+        match log.recv_timeout(100_000_000) {
+            .Ok(line) => {
+                batch.push(line)
+                let _ = log.drain(mut batch)
+                let b = std.bytes.Bytes.new()
+                for l in batch { b.push_str(l) }
+                batch.clear()
+                std.sys.Stdio.write_out(b.view_of()) ?? ()
+            },
+            .Err(_) => {
+                if read(st.reactors_live) == 0 && log.len() == 0 { break }
+            },
+        }
+    }
+}
+
+priv fn build_state(rt: Rt) -> State {
+    let st = State {
+        deps: [], keys: [], master: KeyState.new(0), hosts: [], metrics: std.Vec.zeroed_atomic_u64(M_COUNT),
+        draining: std.sync.Atomic.new(0u64), reactors_live: std.sync.Atomic.new(rt.reactors), dns_ready: std.sync.Atomic.new(0u64),
+        inflight_bytes: std.sync.Atomic.new(0u64),
+    }
+    for _ in rt.cfg.deployments { st.deps.push(DepState.new()) }
+    for k in rt.cfg.keys { st.keys.push(KeyState.new(k.offset_nano)) }
+    for _ in rt.cfg.hosts { st.hosts.push(HostState.new()) }
+    st
+}
+
+priv fn env_u64(k: str, d: u64) -> u64 needs { std.sys.Env } {
+    let t = std.sys.Env.var(k) ?? return d
+    std.num.parse_u64(t) ?? d
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let args = std.os.args()
+    let cmd: str = if args.len() > 0 { args[0].clone() } else { "serve" }
+    if cmd == "keygen" { return keygen() }
+    if cmd == "version" || cmd == "--version" {
+        out("bloodgate $VERSION\n")
+        return 0
+    }
+    if cmd != "serve" && cmd != "check" {
+        eprint("usage: bloodgate [serve|check|keygen|version] < config.yaml")
+        return 2
+    }
+    let .Some(src) = read_stdin() else {
+        eprint("bloodgate: could not read the config from stdin (limit 8 MB)")
+        return 2
+    }
+    let cfg = gcore.parse_config(src.view_of()) catch {
+        gcore.ConfigError { msg } => {
+            eprint("bloodgate: config error: $msg")
+            return 2
+        },
+    }
+    let extra = std.sys.Env.var("BLOODGATE_EXTRA_CA_PEM") ?? ""
+    let roots = ROOTS_PEM.clone()
+    if !extra.is_empty() {
+        roots.push("\n")
+        roots.push(extra)
+    }
+    let rt = Rt {
+        cfg, master: [0; 32], has_master: false, roots_pem: roots, reactors: std.num.min(env_u64("BLOODGATE_REACTORS", 0), 64),
+        listen_ip: 2130706433, listen_port: 4000,
+        max_body: env_u64("BLOODGATE_MAX_BODY_MB", 32) * 1_048_576, max_inflight: env_u64("BLOODGATE_MAX_INFLIGHT_MB", 256) * 1_048_576,
+    }
+    if !resolve_secrets(mut rt) { return 2 }
+    let listen_text: str = std.sys.Env.var("BLOODGATE_LISTEN") ?? (if rt.cfg.listen.is_empty() { "127.0.0.1:4000" } else { rt.cfg.listen.clone() })
+    let .Some(la) = parse_listen(listen_text) else {
+        eprint("bloodgate: BLOODGATE_LISTEN must be IPV4:PORT, got `$listen_text`")
+        return 2
+    }
+    let (lip, lport) = la
+    rt.listen_ip = lip
+    rt.listen_port = lport
+    // from_pem only raises Cert today; the other cases are listed because tls.Error is a closed set.
+    let roots_ok: bool = try { let _ = tls.TrustStore.from_pem(std.bytes.of_str(rt.roots_pem))?; true } catch {
+        tls.Error.Cert { .. } => false,
+        tls.Error.Alert { .. } => false,
+        tls.Error.Protocol { .. } => false,
+        tls.Error.Truncated { .. } => false,
+        tls.Error.Io { .. } => false,
+    }
+    if !roots_ok {
+        eprint("bloodgate: the root certificates did not parse (check BLOODGATE_EXTRA_CA_PEM)")
+        return 2
+    }
+    for w in rt.cfg.warnings { eprint("bloodgate: warning: $w") }
+    if cmd == "check" {
+        print_table(rt)
+        return 0
+    }
+    let any_tls = false
+    for h in rt.cfg.hosts { if h.tls { any_tls = true } }
+    if any_tls { eprint(TLS_WARNING) }
+    let l = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(lip), lport), std.sys.ListenOptions { backlog: 1024, reuse_port: true }) catch { std.sys.IoError { .. } => {
+        eprint("bloodgate: cannot listen on $listen_text")
+        return 1
+    } }
+    std.sys.Net.set_nonblocking(l, true) ?? ()
+    let lfd = std.os.into_raw(move l)
+    // Default: one reactor per CPU, at most 4. Four gave 45% more TLS requests per second than one
+    // on a 10-core Mac (3 rounds, TLS upstream, 64 clients); 200 streams were the same.
+    if rt.reactors == 0 {
+        provide { std.tasks.PoolTasks } { rt.reactors = std.num.clamp(std.tasks.Tasks.width(), 1, 4) }
+    }
+    let st = build_state(rt)
+    let log: std.sync.Channel<str> = std.sync.Channel.new(65536)
+    eprint("bloodgate $VERSION: listening on $listen_text (${rt.reactors} reactor(s), ${rt.cfg.deployments.len()} deployment(s), ${rt.cfg.keys.len()} key(s))")
+    let n = rt.reactors + 2
+    provide { std.tasks.PoolTasks } {
+        std.tasks.for_n_unordered(n, n, { k =>
+            if k == 0 {
+                logger(st, log)
+            } else if k == 1 {
+                resolver(rt, st)
+            } else {
+                reactor(rt, st, log, lfd, k - 2) ?? ()
+                drop_by(st.reactors_live, 1)
+            }
+        })
+    }
+    close_raw(lfd)
+    log.close()
+    std.sync.Channel.release(move log)
+    eprint("bloodgate: drained, exiting")
+    0
+}

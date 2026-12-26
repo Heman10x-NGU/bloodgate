@@ -1,0 +1,66 @@
+diff -ru pkg/tls/io/package.blood pkg/tls/io/package.blood
+--- pkg/tls/io/package.blood	2026-12-26 02:49:54
++++ pkg/tls/io/package.blood	2026-12-26 02:50:04
+@@ -4,11 +4,9 @@
+ /// `tls.io`: non-blocking TLS handshakes and record streams over std networking.
+ Package {
+     name: "tls.io"
+-    caps: [.Fs, .Net]
+-    test_caps: [.Clock, .Net]
+-    deps: [Dep { name: "tls", caps: [.Fs] }]
++    caps: [.Net]
++    deps: [Dep { name: "tls", caps: [] }]
+     batches: [
+         Batch { name: "tls.io", include: ["pkg/tls/io/*.blood"], exclude: ["pkg/tls/io/*_tests.blood"] }
+-        Batch { name: "tests", marks: [.Test, .Leaf], include: ["pkg/tls/io/*_tests.blood"] }
+     ]
+ }
+diff -ru pkg/tls/package.blood pkg/tls/package.blood
+--- pkg/tls/package.blood	2026-12-26 02:49:54
++++ pkg/tls/package.blood	2026-12-26 02:50:04
+@@ -7,11 +7,8 @@
+ /// `std.sys.Fs` or any other host service, and only tests request broader host access.
+ Package {
+     name: "tls"
+-    caps: [.Fs]
+-    test_caps: [.Fs, .Net, .Process, .Env, .Stdio, .Tty, .Clock, .Random, .Scheduler]
+-    test_deps: [Dep { name: "verify" }]
++    caps: []
+     batches: [
+         Batch { name: "tls", include: ["pkg/tls/*.blood"], exclude: ["pkg/tls/*_tests.blood"] }
+-        Batch { name: "tests", marks: [.Test, .Leaf], include: ["pkg/tls/*_tests.blood"] }
+     ]
+ }
+diff -ru pkg/tls/trust.blood pkg/tls/trust.blood
+--- pkg/tls/trust.blood	2026-12-26 02:49:54
++++ pkg/tls/trust.blood	2026-12-26 02:50:04
+@@ -287,29 +287,3 @@
+     }
+ }
+ 
+-/// The system's anchors and the certificates the OS distrusts, loaded through the
+-/// capability-checked [[std.sys.TlsRoots]] service: OS-agnostic and deterministically fakeable on
+-/// every target (including Windows) via `std.sys.TlsRoots.Empty` and
+-/// `std.sys.TlsRoots.Test`. Fails `Error.Io` when the underlying trust store cannot be read.
+-pub fn TrustStore.system() -> TrustStore needs { std.sys.TlsRoots } fails { Error } {
+-    let src: std.sys.RootSource = try {
+-        std.sys.TlsRoots.system_roots()?
+-    } catch { fault => fail Error.Io { fault } }
+-    match src {
+-        std.sys.RootSource.Pem { bytes } => TrustStore.from_pem(bytes.view_of())?,
+-        std.sys.RootSource.Der { certs, ca_only, denied } => {
+-            let store: TrustStore = TrustStore.new()
+-            store.anchors.reserve(certs.len())
+-            for i in 0..certs.len() {
+-                let .Some(cert) = trust_try_anchor(certs[i].view_of(), ca_only) else {
+-                    store.skipped += 1
+-                    continue
+-                }
+-                let owned: Vec<u8> = std.mem.replace<Vec<u8>>(mut certs[i], [])
+-                store.push_parsed(move owned, cert)
+-            }
+-            trust_load_denied(mut store, denied)
+-            store
+-        },
+-    }
+-}

@@ -1,0 +1,659 @@
+/// Chat completions to Anthropic messages, and Anthropic replies and streams back to chat
+/// completions (PLAN.md section 7.2). Text and tool arguments move as still-escaped JSON byte ranges,
+/// so nothing is decoded and re-encoded unless a format needs a JSON value where the other has a
+/// string (tool arguments).
+namespace gcore
+
+/// A request that cannot be translated. `why` is safe to show the client.
+pub struct XBad { pub why: str }
+
+pub enum Xlate {
+    Ok
+    Bad { why: str }
+}
+
+pub struct XOpts {
+    pub model: str = ""
+    pub default_max: u64 = 4096
+    pub drop_params: bool = false
+    /// The deployment accepts `temperature` and `top_p` (`supports_sampling: true`).
+    pub sampling: bool = false
+    pub stream: bool = false
+}
+
+priv fn keq(k: [u8], s: str) -> bool { std.slice.eq(k, std.bytes.of_str(s)) }
+
+priv fn sep(mut b: std.bytes.Bytes) { if b.len() > 0 { b.push_byte(',') } }
+
+priv fn bad(why: str) -> XBad { XBad { why: why.clone() } }
+
+/// `"text"` raw bytes, quotes included, of a string cursor.
+priv fn raw_of(c: std.json.Cursor) -> [u8] fails { std.json.Bad } { c.raw()? }
+
+/// Whether a raw JSON string is `""`.
+priv fn empty_str(raw: [u8]) -> bool { raw.len() == 2 }
+
+// ---------------------------------------------------------------- request
+
+/// Writes the Anthropic messages body for chat completions body `b` into `out`.
+pub fn chat_to_anthropic(b: [u8], o: XOpts, mut out: std.bytes.Bytes) -> Xlate {
+    try {
+        c2a(b, o, mut out)?
+        .Ok
+    } catch {
+        XBad { why } => .Bad { why },
+        std.json.Bad { .. } => .Bad { why: "the request body is not valid JSON for this translation" },
+    }
+}
+
+priv const UNSUPPORTED: [str; 11] = ["logprobs", "top_logprobs", "seed", "presence_penalty", "frequency_penalty",
+    "logit_bias", "audio", "modalities", "prediction", "n", "function_call"]
+
+priv fn c2a(b: [u8], o: XOpts, mut out: std.bytes.Bytes) fails { XBad, std.json.Bad } {
+    let root = std.json.Cursor.new(b)
+    if !(root.kind()? is .Object) { fail bad("the request body must be a JSON object") }
+    let sys = std.bytes.Bytes.new()
+    let msgs = std.bytes.Bytes.new()
+    let rest = std.bytes.Bytes.new()
+    let tc = std.bytes.Bytes.new()
+    let oc = std.bytes.Bytes.new()
+    let max_tokens: u64 = 0
+    let max_completion: u64 = 0
+    let parallel = true
+    let saw_messages = false
+    let keep_sampling = !o.drop_params || o.sampling
+    let it = root
+    while true {
+        let .Some(f) = it.next_field()? else { break }
+        let k = f.key_raw
+        let v = f.value
+        if keq(k, "messages") {
+            if !(v.kind()? is .Array) { fail bad("`messages` must be an array") }
+            convert_messages(v, mut sys, mut msgs)?
+            saw_messages = true
+        } else if keq(k, "max_tokens") {
+            if !(v.kind()? is .Null) { max_tokens = v.as_u64()? }
+        } else if keq(k, "max_completion_tokens") {
+            if !(v.kind()? is .Null) { max_completion = v.as_u64()? }
+        } else if keq(k, "stop") {
+            let kd = v.kind()?
+            if kd is .Str {
+                sep(mut rest)
+                rest.push_str("\"stop_sequences\":[")
+                rest.push_bytes(raw_of(v)?)
+                rest.push_byte(']')
+            } else if kd is .Array {
+                sep(mut rest)
+                rest.push_str("\"stop_sequences\":")
+                rest.push_bytes(raw_of(v)?)
+            }
+        } else if keq(k, "temperature") || keq(k, "top_p") {
+            if keep_sampling && !(v.kind()? is .Null) {
+                sep(mut rest)
+                rest.push_byte('"')
+                rest.push_bytes(k)
+                rest.push_str("\":")
+                rest.push_bytes(raw_of(v)?)
+            }
+        } else if keq(k, "tools") {
+            if v.kind()? is .Array {
+                sep(mut rest)
+                rest.push_str("\"tools\":[")
+                convert_tools(v, mut rest)?
+                rest.push_byte(']')
+            }
+        } else if keq(k, "tool_choice") {
+            convert_tool_choice(v, mut tc)?
+        } else if keq(k, "parallel_tool_calls") {
+            if v.kind()? is .Bool { parallel = v.as_bool()? }
+        } else if keq(k, "reasoning_effort") {
+            if v.kind()? is .Str {
+                let e = v.as_str()?
+                let eff: str = if e == "minimal" || e == "low" { "low" } else if e == "medium" { "medium" } else if e == "high" { "high" } else if e == "xhigh" { "xhigh" } else if e == "max" { "max" } else if e == "none" { "" } else { fail bad("unknown reasoning_effort `$e`") }
+                if !eff.is_empty() {
+                    sep(mut oc)
+                    oc.push_str("\"effort\":\"$eff\"")
+                }
+            }
+        } else if keq(k, "response_format") {
+            convert_response_format(v, o, mut oc)?
+        } else if keq(k, "user") {
+            if v.kind()? is .Str {
+                sep(mut rest)
+                rest.push_str("\"metadata\":{\"user_id\":")
+                rest.push_bytes(raw_of(v)?)
+                rest.push_byte('}')
+            }
+        } else {
+            for u in UNSUPPORTED {
+                if !keq(k, u) { continue }
+                // n: 1 and null values ask for nothing.
+                let kd = v.kind()?
+                if kd is .Null { break }
+                if u == "n" && (v.as_u64() ?? 2) == 1 { break }
+                if u == "logprobs" && kd is .Bool && !(v.as_bool()?) { break }
+                if !o.drop_params {
+                    fail bad("`$u` is not supported by Anthropic models; set litellm_settings.drop_params: true to drop it")
+                }
+                break
+            }
+            // Every other field (model, stream, stream_options, store, metadata, ...) is handled
+            // below or has no Anthropic meaning, so it is left out.
+        }
+    }
+    if !saw_messages { fail bad("`messages` is required") }
+    let max = if max_completion > 0 { max_completion } else if max_tokens > 0 { max_tokens } else { o.default_max }
+    out.push_str("{\"model\":")
+    push_json_str(mut out, o.model)
+    out.push_str(",\"max_tokens\":")
+    out.push_u64(max)
+    if sys.len() > 0 {
+        out.push_str(",\"system\":[")
+        out.push_bytes(sys)
+        out.push_byte(']')
+    }
+    out.push_str(",\"messages\":[")
+    out.push_bytes(msgs)
+    out.push_byte(']')
+    if o.stream { out.push_str(",\"stream\":true") }
+    if rest.len() > 0 {
+        out.push_byte(',')
+        out.push_bytes(rest)
+    }
+    if tc.len() > 0 || !parallel {
+        out.push_str(",\"tool_choice\":{")
+        if tc.len() > 0 { out.push_bytes(tc) } else { out.push_str("\"type\":\"auto\"") }
+        if !parallel { out.push_str(",\"disable_parallel_tool_use\":true") }
+        out.push_byte('}')
+    }
+    if oc.len() > 0 {
+        out.push_str(",\"output_config\":{")
+        out.push_bytes(oc)
+        out.push_byte('}')
+    }
+    out.push_byte('}')
+}
+
+/// Messages: system and developer text goes to `sys`; the rest become Anthropic messages, with
+/// consecutive messages of one role merged (tool results are user messages).
+priv fn convert_messages(arr: std.json.Cursor, mut sys: std.bytes.Bytes, mut out: std.bytes.Bytes) fails { XBad, std.json.Bad } {
+    let it = arr
+    let role: str = ""
+    let blocks = std.bytes.Bytes.new()
+    while true {
+        let .Some(m) = it.next_elem()? else { break }
+        if !(m.kind()? is .Object) { fail bad("each message must be an object") }
+        let r = m.str_or("role", "")?
+        if r == "system" || r == "developer" {
+            let .Some(c) = m.opt_field("content")? else { continue }
+            text_blocks(c, mut sys, false)?
+            continue
+        }
+        let ar: str = if r == "assistant" { "assistant" } else if r == "user" || r == "tool" { "user" } else { fail bad("unknown message role `$r`") }
+        if ar != role {
+            flush_message(role, mut blocks, mut out)
+            role = ar
+        }
+        if r == "tool" {
+            tool_result(m, mut blocks)?
+        } else if r == "assistant" {
+            if m.opt_field("content")? is .Some(c) { text_blocks(c, mut blocks, false)? }
+            if m.opt_field("tool_calls")? is .Some(calls) { if calls.kind()? is .Array { tool_uses(calls, mut blocks)? } }
+        } else {
+            let .Some(c) = m.opt_field("content")? else { fail bad("a user message needs `content`") }
+            text_blocks(c, mut blocks, true)?
+        }
+    }
+    flush_message(role, mut blocks, mut out)
+}
+
+priv fn flush_message(role: str, mut blocks: std.bytes.Bytes, mut out: std.bytes.Bytes) {
+    if blocks.len() == 0 { return }
+    sep(mut out)
+    out.push_str("{\"role\":\"$role\",\"content\":[")
+    out.push_bytes(blocks)
+    out.push_str("]}")
+    blocks.clear()
+}
+
+/// Content (a string, an array of parts, or null) as Anthropic blocks. `media` allows images and
+/// files, which only user messages carry.
+priv fn text_blocks(c: std.json.Cursor, mut out: std.bytes.Bytes, media: bool) fails { XBad, std.json.Bad } {
+    let k = c.kind()?
+    if k is .Null { return }
+    if k is .Str {
+        let raw = raw_of(c)?
+        if empty_str(raw) { return }
+        sep(mut out)
+        out.push_str("{\"type\":\"text\",\"text\":")
+        out.push_bytes(raw)
+        out.push_byte('}')
+        return
+    }
+    if !(k is .Array) { fail bad("message content must be a string or an array") }
+    let it = c
+    while true {
+        let .Some(p) = it.next_elem()? else { break }
+        let t = p.str_or("type", "")?
+        if t == "text" {
+            let .Some(tx) = p.opt_field("text")? else { continue }
+            let raw = raw_of(tx)?
+            if empty_str(raw) { continue }
+            sep(mut out)
+            out.push_str("{\"type\":\"text\",\"text\":")
+            out.push_bytes(raw)
+            out.push_byte('}')
+        } else if t == "image_url" && media {
+            let iu = p.field("image_url")?
+            let url = if iu.kind()? is .Str { iu.as_str()? } else { iu.field("url")?.as_str()? }
+            sep(mut out)
+            if url.starts_with("data:") {
+                let (mime, data) = data_uri(url) ?? fail bad("an image data URI must be data:<type>;base64,<data>")
+                out.push_str("{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":")
+                push_json_str(mut out, mime)
+                out.push_str(",\"data\":")
+                push_json_str(mut out, data)
+                out.push_str("}}")
+            } else {
+                out.push_str("{\"type\":\"image\",\"source\":{\"type\":\"url\",\"url\":")
+                push_json_str(mut out, url)
+                out.push_str("}}")
+            }
+        } else if t == "file" && media {
+            let f = p.field("file")?
+            let .Some(fd) = f.opt_str("file_data")? else { fail bad("file parts need `file_data`; `file_id` is not supported") }
+            let (mime, data) = data_uri(fd) ?? fail bad("file_data must be data:<type>;base64,<data>")
+            sep(mut out)
+            out.push_str("{\"type\":\"document\",\"source\":{\"type\":\"base64\",\"media_type\":")
+            push_json_str(mut out, mime)
+            out.push_str(",\"data\":")
+            push_json_str(mut out, data)
+            out.push_str("}}")
+        } else {
+            fail bad("content part type `$t` is not supported here")
+        }
+    }
+}
+
+/// Splits `data:<mime>;base64,<data>`.
+pub fn data_uri(u: str) -> Option<(str, str)> {
+    let semi = u.find(";base64,") ?? return .None
+    if semi <= 5 { return .None }
+    .Some((u[5..semi].clone(), u[semi + 8..].clone()))
+}
+
+priv fn tool_uses(calls: std.json.Cursor, mut out: std.bytes.Bytes) fails { XBad, std.json.Bad } {
+    let it = calls
+    while true {
+        let .Some(tcall) = it.next_elem()? else { break }
+        let f = tcall.field("function")?
+        let args = f.str_or("arguments", "")?
+        let trimmed = args.trim()
+        let a: str = if trimmed.is_empty() { "{}" } else { trimmed.clone() }
+        let ab = std.bytes.of_str(a)
+        if ab[0] != '{' || !valid_json(ab) { fail bad("tool call arguments must be a JSON object") }
+        sep(mut out)
+        out.push_str("{\"type\":\"tool_use\",\"id\":")
+        out.push_bytes(raw_of(tcall.field("id")?)?)
+        out.push_str(",\"name\":")
+        out.push_bytes(raw_of(f.field("name")?)?)
+        out.push_str(",\"input\":")
+        out.push_str(a)
+        out.push_byte('}')
+    }
+}
+
+priv fn tool_result(m: std.json.Cursor, mut out: std.bytes.Bytes) fails { XBad, std.json.Bad } {
+    let .Some(id) = m.opt_field("tool_call_id")? else { fail bad("a tool message needs `tool_call_id`") }
+    sep(mut out)
+    out.push_str("{\"type\":\"tool_result\",\"tool_use_id\":")
+    out.push_bytes(raw_of(id)?)
+    if m.opt_field("content")? is .Some(c) {
+        let k = c.kind()?
+        if k is .Str {
+            out.push_str(",\"content\":")
+            out.push_bytes(raw_of(c)?)
+        } else if k is .Array {
+            let inner = std.bytes.Bytes.new()
+            text_blocks(c, mut inner, false)?
+            out.push_str(",\"content\":[")
+            out.push_bytes(inner)
+            out.push_byte(']')
+        }
+    }
+    out.push_byte('}')
+}
+
+priv fn convert_tools(arr: std.json.Cursor, mut out: std.bytes.Bytes) fails { XBad, std.json.Bad } {
+    let it = arr
+    let first = true
+    while true {
+        let .Some(t) = it.next_elem()? else { break }
+        let ty = t.str_or("type", "function")?
+        if ty != "function" { fail bad("tool type `$ty` is not supported for Anthropic models") }
+        let f = t.field("function")?
+        if !first { out.push_byte(',') }
+        first = false
+        out.push_str("{\"name\":")
+        out.push_bytes(raw_of(f.field("name")?)?)
+        if f.opt_field("description")? is .Some(d) {
+            if d.kind()? is .Str {
+                out.push_str(",\"description\":")
+                out.push_bytes(raw_of(d)?)
+            }
+        }
+        out.push_str(",\"input_schema\":")
+        match f.opt_field("parameters")? {
+            .Some(p) => { if p.kind()? is .Object { out.push_bytes(raw_of(p)?) } else { out.push_str("{\"type\":\"object\",\"properties\":{}}") } },
+            .None => out.push_str("{\"type\":\"object\",\"properties\":{}}"),
+        }
+        out.push_byte('}')
+    }
+}
+
+/// Writes the inside of Anthropic's `tool_choice` object (no braces).
+priv fn convert_tool_choice(v: std.json.Cursor, mut out: std.bytes.Bytes) fails { XBad, std.json.Bad } {
+    let k = v.kind()?
+    if k is .Null { return }
+    if k is .Str {
+        let s = v.as_str()?
+        if s == "auto" { out.push_str("\"type\":\"auto\"") } else if s == "required" { out.push_str("\"type\":\"any\"") } else if s == "none" { out.push_str("\"type\":\"none\"") } else { fail bad("unknown tool_choice `$s`") }
+        return
+    }
+    let f = v.field("function")?
+    out.push_str("\"type\":\"tool\",\"name\":")
+    out.push_bytes(raw_of(f.field("name")?)?)
+}
+
+priv fn convert_response_format(v: std.json.Cursor, o: XOpts, mut oc: std.bytes.Bytes) fails { XBad, std.json.Bad } {
+    if !(v.kind()? is .Object) { return }
+    let t = v.str_or("type", "text")?
+    if t == "text" { return }
+    if t == "json_schema" {
+        let js = v.field("json_schema")?
+        sep(mut oc)
+        oc.push_str("\"format\":{\"type\":\"json_schema\",\"schema\":")
+        oc.push_bytes(raw_of(js.field("schema")?)?)
+        oc.push_byte('}')
+        return
+    }
+    if !o.drop_params { fail bad("response_format `$t` is not supported by Anthropic models; use json_schema") }
+}
+
+// ---------------------------------------------------------------- replies
+
+/// OpenAI's finish_reason for an Anthropic stop_reason.
+pub fn finish_of(stop: str) -> str {
+    if stop == "end_turn" || stop == "stop_sequence" { return "stop" }
+    if stop == "max_tokens" || stop == "model_context_window_exceeded" || stop == "pause_turn" { return "length" }
+    if stop == "tool_use" { return "tool_calls" }
+    if stop == "refusal" { return "content_filter" }
+    if stop.is_empty() { return "stop" }
+    "stop"
+}
+
+priv fn push_usage(mut out: std.bytes.Bytes, u: Usage) {
+    let prompt = u.input + u.cache_read + u.cache_write
+    out.push_str("\"usage\":{\"prompt_tokens\":")
+    out.push_u64(prompt)
+    out.push_str(",\"completion_tokens\":")
+    out.push_u64(u.output)
+    out.push_str(",\"total_tokens\":")
+    out.push_u64(prompt + u.output)
+    out.push_str(",\"prompt_tokens_details\":{\"cached_tokens\":")
+    out.push_u64(u.cache_read)
+    out.push_str("},\"cache_creation_input_tokens\":")
+    out.push_u64(u.cache_write)
+    out.push_byte('}')
+}
+
+/// A raw JSON string's inner bytes (no quotes, still escaped).
+priv fn inner(raw: [u8]) -> [u8] { raw[1..raw.len() - 1] }
+
+/// Turns a non-streaming Anthropic message `b` into a chat.completion body.
+pub fn anthropic_reply_to_chat(b: [u8], model: str, created: u64, mut out: std.bytes.Bytes) -> Xlate {
+    try {
+        let root = std.json.Cursor.new(b)
+        let text = std.bytes.Bytes.new()
+        let reasoning = std.bytes.Bytes.new()
+        let calls = std.bytes.Bytes.new()
+        let any_text = false
+        if root.opt_field("content")? is .Some(content) {
+            let it = content
+            while true {
+                let .Some(blk) = it.next_elem()? else { break }
+                let t = blk.str_or("type", "")?
+                if t == "text" {
+                    text.push_bytes(inner(raw_of(blk.field("text")?)?))
+                    any_text = true
+                } else if t == "thinking" {
+                    if blk.opt_field("thinking")? is .Some(th) { reasoning.push_bytes(inner(raw_of(th)?)) }
+                } else if t == "tool_use" {
+                    sep(mut calls)
+                    calls.push_str("{\"id\":")
+                    calls.push_bytes(raw_of(blk.field("id")?)?)
+                    calls.push_str(",\"type\":\"function\",\"function\":{\"name\":")
+                    calls.push_bytes(raw_of(blk.field("name")?)?)
+                    calls.push_str(",\"arguments\":")
+                    let input = raw_of(blk.field("input")?)?
+                    push_json_str(mut calls, std.text.from_utf8_slice(input) ?? "{}")
+                    calls.push_str("}}")
+                }
+            }
+        }
+        let stop = root.str_or("stop_reason", "")?
+        let id_raw: [u8] = match root.opt_field("id")? { .Some(c) => raw_of(c)?, .None => std.bytes.of_str("\"msg\"") }
+        out.push_str("{\"id\":")
+        out.push_bytes(id_raw)
+        out.push_str(",\"object\":\"chat.completion\",\"created\":")
+        out.push_u64(created)
+        out.push_str(",\"model\":")
+        push_json_str(mut out, model)
+        out.push_str(",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":")
+        if any_text {
+            out.push_byte('"')
+            out.push_bytes(text)
+            out.push_byte('"')
+        } else {
+            out.push_str("null")
+        }
+        if reasoning.len() > 0 {
+            out.push_str(",\"reasoning_content\":\"")
+            out.push_bytes(reasoning)
+            out.push_byte('"')
+        }
+        if calls.len() > 0 {
+            out.push_str(",\"tool_calls\":[")
+            out.push_bytes(calls)
+            out.push_byte(']')
+        }
+        out.push_str("},\"finish_reason\":\"${finish_of(stop)}\"}],")
+        push_usage(mut out, anthropic_usage(b))
+        out.push_byte('}')
+        .Ok
+    } catch {
+        std.json.Bad { .. } => .Bad { why: "the upstream reply could not be translated" },
+    }
+}
+
+/// An Anthropic error body as an OpenAI error body, keeping the provider's message.
+pub fn anthropic_error_to_openai(b: [u8], status: u16, mut out: std.bytes.Bytes) {
+    let msg: str = "the upstream returned an error"
+    let typ: str = "api_error"
+    let _ = try {
+        let e = std.json.Cursor.new(b).field("error")?
+        msg = e.str_or("message", msg)?
+        typ = e.str_or("type", typ)?
+        true
+    } catch { std.json.Bad { .. } => false }
+    out.push_str("{\"error\":{\"message\":")
+    push_json_str(mut out, msg)
+    out.push_str(",\"type\":")
+    push_json_str(mut out, typ)
+    out.push_str(",\"param\":null,\"code\":\"")
+    out.push_u64(status.to_u64())
+    out.push_str("\"}}")
+}
+
+// ---------------------------------------------------------------- streams
+
+/// What one translated stream event asks for.
+pub enum Step {
+    More
+    /// The stream finished properly; `[DONE]` has been written.
+    Done
+    Fail { why: str }
+}
+
+/// State of one Anthropic stream being turned into chat completion chunks.
+pub struct A2O {
+    pub id: str = ""
+    pub model: str = ""
+    pub created: u64 = 0
+    pub include_usage: bool = false
+    pub tools: u64 = 0
+    /// Anthropic block index to OpenAI tool index, or -1 for blocks that are not tool calls.
+    pub block_tool: Vec<i64> = []
+    pub usage: Usage = Usage {}
+    pub finish: str = ""
+    pub done: bool = false
+}
+
+pub fn A2O.new(model: str, created: u64, include_usage: bool) -> A2O {
+    A2O { model: model.clone(), created, include_usage }
+}
+
+priv fn chunk_open(s: A2O, mut out: std.bytes.Bytes) {
+    out.push_str("data: {\"id\":\"")
+    out.push_str(s.id)
+    out.push_str("\",\"object\":\"chat.completion.chunk\",\"created\":")
+    out.push_u64(s.created)
+    out.push_str(",\"model\":")
+    push_json_str(mut out, s.model)
+    out.push_str(",\"choices\":[")
+}
+
+priv fn delta_open(s: A2O, mut out: std.bytes.Bytes) {
+    chunk_open(s, mut out)
+    out.push_str("{\"index\":0,\"delta\":{")
+}
+
+priv fn delta_close(mut out: std.bytes.Bytes) { out.push_str("},\"finish_reason\":null}]}\n\n") }
+
+/// Translates one Anthropic event (`name`, `data`) into zero or more chunks appended to `out`.
+pub fn A2O.event(mut s: A2O, name: str, data: [u8], mut out: std.bytes.Bytes) -> Step {
+    try { a2o_event(mut s, name, data, mut out)? } catch {
+        std.json.Bad { .. } => .Fail { why: "the upstream sent an event that could not be translated" },
+    }
+}
+
+/// The most content blocks one translated reply may have.
+pub const MAX_BLOCKS: u64 = 1024
+
+priv fn a2o_event(mut s: A2O, name: str, data: [u8], mut out: std.bytes.Bytes) -> Step fails { std.json.Bad } {
+    let c = std.json.Cursor.new(data)
+    if name == "message_start" {
+        let m = c.field("message")?
+        if m.opt_field("id")? is .Some(id) { s.id = std.text.from_utf8_slice(inner(raw_of(id)?)) ?? "msg" }
+        s.usage = merge_usage(s.usage, anthropic_usage(data))
+        delta_open(s, mut out)
+        out.push_str("\"role\":\"assistant\",\"content\":\"\"")
+        delta_close(mut out)
+        return .More
+    }
+    if name == "content_block_start" {
+        let idx = c.field("index")?.as_u64()?
+        // The index comes from the upstream: bound it so a bad one cannot grow this without limit.
+        if idx >= MAX_BLOCKS { return .Fail { why: "the upstream sent a content block index past $MAX_BLOCKS" } }
+        let need = idx + 1
+        if s.block_tool.len() < need {
+            s.block_tool.reserve(need - s.block_tool.len())
+            while s.block_tool.len() < need { s.block_tool.push(-1) }
+        }
+        let blk = c.field("content_block")?
+        let t = blk.str_or("type", "")?
+        if t == "tool_use" {
+            let ti = s.tools
+            s.tools += 1
+            s.block_tool[idx] = ti.to_i64()
+            delta_open(s, mut out)
+            out.push_str("\"tool_calls\":[{\"index\":")
+            out.push_u64(ti)
+            out.push_str(",\"id\":")
+            out.push_bytes(raw_of(blk.field("id")?)?)
+            out.push_str(",\"type\":\"function\",\"function\":{\"name\":")
+            out.push_bytes(raw_of(blk.field("name")?)?)
+            out.push_str(",\"arguments\":\"\"}}]")
+            delta_close(mut out)
+        } else if t == "text" {
+            if blk.opt_field("text")? is .Some(tx) {
+                let raw = raw_of(tx)?
+                if !empty_str(raw) {
+                    delta_open(s, mut out)
+                    out.push_str("\"content\":")
+                    out.push_bytes(raw)
+                    delta_close(mut out)
+                }
+            }
+        }
+        return .More
+    }
+    if name == "content_block_delta" {
+        let idx = c.field("index")?.as_u64()?
+        let d = c.field("delta")?
+        let t = d.str_or("type", "")?
+        if t == "text_delta" {
+            delta_open(s, mut out)
+            out.push_str("\"content\":")
+            out.push_bytes(raw_of(d.field("text")?)?)
+            delta_close(mut out)
+        } else if t == "input_json_delta" {
+            let ti: i64 = if idx < s.block_tool.len() { s.block_tool[idx] } else { -1 }
+            if ti >= 0 {
+                delta_open(s, mut out)
+                out.push_str("\"tool_calls\":[{\"index\":")
+                out.push_u64(ti.to_u64())
+                out.push_str(",\"function\":{\"arguments\":")
+                out.push_bytes(raw_of(d.field("partial_json")?)?)
+                out.push_str("}}]")
+                delta_close(mut out)
+            }
+        } else if t == "thinking_delta" {
+            delta_open(s, mut out)
+            out.push_str("\"reasoning_content\":")
+            out.push_bytes(raw_of(d.field("thinking")?)?)
+            delta_close(mut out)
+        }
+        return .More
+    }
+    if name == "message_delta" {
+        let d = c.field("delta")?
+        s.finish = d.str_or("stop_reason", "")?
+        // Usage values here are running totals: overwrite what they name.
+        let u = anthropic_usage(data)
+        if u.output > 0 { s.usage.output = u.output }
+        if u.input > 0 { s.usage.input = u.input }
+        if u.cache_read > 0 { s.usage.cache_read = u.cache_read }
+        if u.cache_write > 0 { s.usage.cache_write = u.cache_write }
+        chunk_open(s, mut out)
+        out.push_str("{\"index\":0,\"delta\":{},\"finish_reason\":\"${finish_of(s.finish)}\"}]}\n\n")
+        return .More
+    }
+    if name == "message_stop" {
+        if s.include_usage {
+            chunk_open(s, mut out)
+            out.push_str("],")
+            push_usage(mut out, s.usage)
+            out.push_str("}\n\n")
+        }
+        out.push_str("data: [DONE]\n\n")
+        s.done = true
+        return .Done
+    }
+    if name == "error" {
+        let e = c.field("error")?
+        return .Fail { why: e.str_or("message", "the upstream reported an error")? }
+    }
+    // ping, content_block_stop, signature_delta, and unknown events carry nothing for the client.
+    .More
+}

@@ -1,0 +1,5 @@
+namespace refuse
+pub fn main() -> u8 needs { std.sys.TlsRoots } {
+    let _ = std.sys.TlsRoots.system_roots() catch { _ => return 1 }
+    0
+}

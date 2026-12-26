@@ -1,0 +1,6 @@
+namespace refuse
+pub fn main() -> u8 needs { std.sys.Signals, std.sys.Stdio } {
+    let s = std.sys.Signals.open([.Int, .Term]) catch { _ => return 1 }
+    s.close() ?? ()
+    0
+}

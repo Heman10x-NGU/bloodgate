@@ -1,0 +1,9 @@
+namespace refuse
+priv fn grab() -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text("/etc/hosts") ?? ""
+}
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let s = provide { std.sys.Host } { grab() }
+    std.sys.Stdio.eprintln(s)
+    0
+}

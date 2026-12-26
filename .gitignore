@@ -1,0 +1,15 @@
+.blood/
+/bloodgate
+/bloodgate-*
+*.o
+bench/.venv/
+bench/results/tmp/
+bench/bin/
+bench/pgdata/
+__pycache__/
+*.pid
+*.log
+tests/certs/
+bench/results/
+bench/pg.log
+dist/

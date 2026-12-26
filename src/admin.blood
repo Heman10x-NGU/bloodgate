@@ -1,0 +1,158 @@
+/// Health, models, metrics, spend, and drain endpoints.
+namespace bloodgate
+
+pub fn on_get(mut r: Rx, rt: Rt, st: State, i: u64, path: str) needs { std.sys.Net, std.sys.Poll } {
+    if path == "/health" || path == "/health/liveliness" || path == "/health/liveness" || path == "/" {
+        reply_json(mut r, rt, st, i, 200, "{\"status\":\"healthy\"}")
+        return
+    }
+    if path == "/health/readiness" {
+        let ready = read(st.dns_ready) != 0 && !is_draining(st)
+        if ready { reply_json(mut r, rt, st, i, 200, "{\"status\":\"ready\"}") } else { reply_json(mut r, rt, st, i, 503, "{\"status\":\"not ready\"}") }
+        return
+    }
+    let key = auth_key(rt, r.slots[i].head.auth)
+    if key == -2 {
+        reply_error(mut r, rt, st, i, 401, "missing or unknown API key", 0)
+        return
+    }
+    if path == "/v1/models" || path == "/models" {
+        let b = std.bytes.Bytes.with_capacity(256)
+        b.push_str("{\"object\":\"list\",\"data\":[")
+        let first = true
+        for g in rt.cfg.groups {
+            if key >= 0 && !gcore.key_allows(rt.cfg.keys[key.to_u64()], g) { continue }
+            if !first { b.push_byte(',') }
+            first = false
+            b.push_str("{\"id\":")
+            gcore.push_json_str(mut b, g)
+            b.push_str(",\"object\":\"model\",\"created\":0,\"owned_by\":\"bloodgate\"}")
+        }
+        b.push_str("]}")
+        reply_raw(mut r, rt, st, i, 200, "application/json", b.view_of(), "")
+        return
+    }
+    if key != -1 {
+        reply_error(mut r, rt, st, i, if path == "/metrics" || path.starts_with("/admin/") { 403 } else { 404 }, if path == "/metrics" || path.starts_with("/admin/") { "the master key is required" } else { "unknown path" }, 0)
+        return
+    }
+    if path == "/metrics" {
+        let b = metrics_text(rt, st)
+        reply_raw(mut r, rt, st, i, 200, "text/plain; version=0.0.4", b.view_of(), "")
+        return
+    }
+    if path == "/admin/spend" {
+        let b = spend_json(rt, st)
+        reply_raw(mut r, rt, st, i, 200, "application/json", b.view_of(), "")
+        return
+    }
+    if path == "/admin/drain" {
+        start_drain(st)
+        reply_json(mut r, rt, st, i, 200, "{\"draining\":true}")
+        return
+    }
+    reply_error(mut r, rt, st, i, 404, "unknown path", 0)
+}
+
+priv fn counter(mut b: std.bytes.Bytes, name: str, help: str, v: u64) {
+    b.push_str("# HELP bloodgate_$name $help\n# TYPE bloodgate_$name counter\nbloodgate_$name ")
+    b.push_u64(v)
+    b.push_byte('\n')
+}
+
+/// Prometheus text. Labels come only from the config, so their count is bounded.
+pub fn metrics_text(rt: Rt, st: State) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(2048)
+    counter(mut b, "requests_total", "Model requests accepted.", read(st.metrics[M_REQUESTS]))
+    counter(mut b, "errors_total", "Error replies sent to clients.", read(st.metrics[M_ERRORS]))
+    counter(mut b, "streams_total", "Streams committed.", read(st.metrics[M_STREAMS]))
+    counter(mut b, "retries_total", "Attempts after the first.", read(st.metrics[M_RETRIES]))
+    counter(mut b, "fallbacks_total", "Requests that used a fallback model group.", read(st.metrics[M_FALLBACKS]))
+    counter(mut b, "unpriced_requests_total", "Requests with no known price (never reported as free).", read(st.metrics[M_UNPRICED]))
+    counter(mut b, "spend_log_dropped_total", "Spend records dropped because the log channel was full.", read(st.metrics[M_LOG_DROPPED]))
+    counter(mut b, "upstream_connections_new_total", "New upstream connections.", read(st.metrics[M_CONN_NEW]))
+    counter(mut b, "upstream_connections_reused_total", "Pooled upstream connections reused.", read(st.metrics[M_CONN_REUSED]))
+    counter(mut b, "client_disconnects_total", "Clients that left mid-exchange.", read(st.metrics[M_CLIENT_GONE]))
+    counter(mut b, "broken_streams_total", "Streams cut after the commit point.", read(st.metrics[M_BROKEN]))
+    counter(mut b, "estimated_usage_total", "Requests whose usage was estimated.", read(st.metrics[M_ESTIMATED]))
+    b.push_str("# HELP bloodgate_open_streams Streams in progress.\n# TYPE bloodgate_open_streams gauge\nbloodgate_open_streams ")
+    b.push_u64(read(st.metrics[M_OPEN_STREAMS]))
+    b.push_byte('\n')
+    b.push_str("# HELP bloodgate_deployment_requests_total Attempts per deployment.\n# TYPE bloodgate_deployment_requests_total counter\n")
+    for d in 0..rt.cfg.deployments.len() {
+        let ds = dep_state(st, d)
+        b.push_str("bloodgate_deployment_requests_total{deployment=\"")
+        b.push_u64(d)
+        b.push_str("\",model=")
+        gcore.push_json_str(mut b, rt.cfg.deployments[d].group)
+        b.push_str("} ")
+        b.push_u64(read(ds.requests))
+        b.push_byte('\n')
+    }
+    b.push_str("# HELP bloodgate_deployment_failures_total Failed attempts per deployment.\n# TYPE bloodgate_deployment_failures_total counter\n")
+    for d in 0..rt.cfg.deployments.len() {
+        b.push_str("bloodgate_deployment_failures_total{deployment=\"")
+        b.push_u64(d)
+        b.push_str("\"} ")
+        b.push_u64(read(st.deps[d].failures))
+        b.push_byte('\n')
+    }
+    b.push_str("# HELP bloodgate_deployment_open Whether the deployment's breaker is open.\n# TYPE bloodgate_deployment_open gauge\n")
+    for d in 0..rt.cfg.deployments.len() {
+        b.push_str("bloodgate_deployment_open{deployment=\"")
+        b.push_u64(d)
+        b.push_str("\"} ")
+        b.push_u64(if read(st.deps[d].breaker.open_until) != 0 { 1 } else { 0 })
+        b.push_byte('\n')
+    }
+    b
+}
+
+/// Totals per key and per deployment, in dollars with 9 fraction digits.
+pub fn spend_json(rt: Rt, st: State) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(1024)
+    b.push_str("{\"keys\":[{\"name\":\"master\",\"spend_usd\":\"")
+    gcore.push_dollars(mut b, read(st.master.spend_nano))
+    b.push_str("\",\"requests\":")
+    b.push_u64(read(st.master.requests))
+    b.push_byte('}')
+    for k in 0..rt.cfg.keys.len() {
+        b.push_str(",{\"name\":")
+        gcore.push_json_str(mut b, rt.cfg.keys[k].name)
+        b.push_str(",\"spend_usd\":\"")
+        gcore.push_dollars(mut b, read(st.keys[k].spend_nano))
+        b.push_str("\",\"max_budget_usd\":\"")
+        gcore.push_dollars(mut b, rt.cfg.keys[k].budget_nano)
+        b.push_str("\",\"requests\":")
+        b.push_u64(read(st.keys[k].requests))
+        b.push_byte('}')
+    }
+    b.push_str("],\"deployments\":[")
+    for d in 0..rt.cfg.deployments.len() {
+        if d > 0 { b.push_byte(',') }
+        let ds = dep_state(st, d)
+        b.push_str("{\"deployment\":")
+        b.push_u64(d)
+        b.push_str(",\"model\":")
+        gcore.push_json_str(mut b, rt.cfg.deployments[d].group)
+        b.push_str(",\"upstream_model\":")
+        gcore.push_json_str(mut b, rt.cfg.deployments[d].model)
+        b.push_str(",\"spend_usd\":\"")
+        gcore.push_dollars(mut b, read(ds.spend_nano))
+        b.push_str("\",\"requests\":")
+        b.push_u64(read(ds.requests))
+        b.push_str(",\"input_tokens\":")
+        b.push_u64(read(ds.input))
+        b.push_str(",\"output_tokens\":")
+        b.push_u64(read(ds.output))
+        b.push_str(",\"priced\":")
+        b.push_str(if rt.cfg.deployments[d].priced { "true" } else { "false" })
+        b.push_byte('}')
+    }
+    b.push_str("],\"unpriced_requests\":")
+    b.push_u64(read(st.metrics[M_UNPRICED]))
+    b.push_str(",\"dropped_log_records\":")
+    b.push_u64(read(st.metrics[M_LOG_DROPPED]))
+    b.push_str(",\"note\":\"counters reset when bloodgate restarts; durable spend is the JSON lines on stdout\"}")
+    b
+}

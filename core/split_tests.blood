@@ -1,0 +1,148 @@
+// Split and garbage fuzzing. Each seeded test runs once per seed: `blood test core --seeds 200`.
+// A parser must give the same answer however the network cuts its input, and must never trap.
+namespace gcore
+
+priv fn cuts(seed: u64, n: u64) -> Vec<u64> {
+    // Sorted cut points in 1..n, between 0 and 6 of them.
+    let s = seed * 7919 + n
+    let out: Vec<u64> = []
+    if n < 2 { return out }
+    let k = next_rand(mut s) % 7
+    for _ in 0..k { out.push(1 + next_rand(mut s) % (n - 1)) }
+    // Insertion sort: the list is tiny.
+    for i in 1..out.len() {
+        let j = i
+        while j > 0 && out[j - 1] > out[j] {
+            let t = out[j]
+            out[j] = out[j - 1]
+            out[j - 1] = t
+            j -= 1
+        }
+    }
+    out
+}
+
+priv fn head_sig(r: HeadParse) -> str {
+    match r {
+        .Partial => "partial",
+        .Done { head } => "done ${head.method} ${head.path} ${head.head_len} ${head.length} ${head.chunked} ${head.auth}",
+        .Bad { status, why: _ } => "bad $status",
+    }
+}
+
+priv const REQS: [str; 6] = [
+    "POST /v1/chat/completions HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer sk-1\r\nContent-Length: 2\r\n\r\n{}",
+    "POST /v1/messages HTTP/1.1\r\nx-api-key: k\r\nanthropic-version: 2023-06-01\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n",
+    "GET /health HTTP/1.1\r\nHost: x\r\n\r\n",
+    "POST / HTTP/1.1\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n",
+    "POST / HTTP/1.1\nHost: a\r\n\r\n",
+    "POST / HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\n",
+]
+
+test "split: request heads parse the same however they arrive" (seed: u64) {
+    for f in REQS {
+        let src = std.bytes.of_str(f)
+        let whole = head_sig(parse_request(src))
+        let cs = cuts(seed, src.len())
+        cs.push(src.len())
+        let final_sig = "partial"
+        for c in cs {
+            let got = head_sig(parse_request(src[0..c]))
+            // A prefix may stay partial, but any answer it gives must be the whole input's answer.
+            if got != "partial" { assert got == whole; final_sig = got }
+        }
+        assert final_sig == whole
+    }
+}
+
+priv const BODIES: [str; 3] = [
+    "5;ext=1\r\nhello\r\n6\r\n world\r\n0\r\nX-T: 1\r\n\r\n",
+    "1\r\na\r\n0\r\n\r\n",
+    "A\r\n0123456789\r\n0\r\n\r\n",
+]
+
+priv fn feed_pieces(src: [u8], cs: Vec<u64>) -> str {
+    let c = Chunked.new()
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    let ends: Vec<u64> = []
+    for x in cs { ends.push(x) }
+    ends.push(src.len())
+    for e in ends {
+        if e <= at { continue }
+        match c.feed(src[0..e], at, mut out, 1000) {
+            .More => { at = e },
+            // `used` counts from `at`, the offset this call started at.
+            .Done { used } => { let s = out.to_str() ?? "?"; return "$s|${at + used}" },
+            .Bad { why: _ } => return "BAD",
+        }
+    }
+    "MORE"
+}
+
+test "split: chunked bodies decode the same however they arrive" (seed: u64) {
+    for f in BODIES {
+        let src = std.bytes.of_str(f)
+        let whole = feed_pieces(src, [])
+        assert whole.contains("|")
+        assert feed_pieces(src, cuts(seed, src.len())) == whole
+    }
+}
+
+priv fn events(src: [u8], cs: Vec<u64>) -> Vec<str> {
+    let got: Vec<str> = []
+    let ends: Vec<u64> = []
+    for x in cs { ends.push(x) }
+    ends.push(src.len())
+    let at: u64 = 0
+    for e in ends {
+        while true {
+            let end = event_end(src, at, e)
+            if end == INCOMPLETE { break }
+            got.push(span_text(src, at, end))
+            at = end
+        }
+    }
+    got
+}
+
+test "split: SSE events come out the same however they arrive" (seed: u64) {
+    let f = "data: {\"a\":1}\n\nevent: x\r\ndata: {\"b\":2}\r\n\r\ndata: [DONE]\n\n: comment\n\ndata: tail\r\n\r\n"
+    let src = std.bytes.of_str(f)
+    let whole = events(src, [])
+    assert whole.len() == 5
+    let got = events(src, cuts(seed, src.len()))
+    assert got.len() == whole.len()
+    for i in 0..whole.len() { assert got[i] == whole[i] }
+}
+
+priv fn garbage(seed: u64, n: u64) -> std.bytes.Bytes {
+    let s = seed + 1
+    let b = std.bytes.Bytes.with_capacity(n)
+    // Mostly bytes that matter to the parsers, so the walk reaches deep states.
+    let alpha = std.bytes.of_str("\r\n :;,{}[]\"\\0123456789abcdefABCDEF-+.eE/tfnu POST HTTP/1.1 Content-Length Transfer-Encoding chunked data: model stream")
+    for _ in 0..n {
+        let r = next_rand(mut s)
+        if r % 8 == 0 { b.push_byte((r >> 8).to_u8()) } else { b.push_byte(alpha[(r >> 8) % alpha.len()]) }
+    }
+    b
+}
+
+test "garbage: random bytes never trap a parser" (seed: u64) {
+    for len in [1u64, 7, 64, 300, 2000] {
+        let g = garbage(seed * 31 + len, len)
+        assert g.len() == len
+        let v = g.view_of()
+        let _ = parse_request(v)
+        let _ = parse_response(v)
+        let _ = inspect(v)
+        let _ = valid_json(v)
+        let c = Chunked.new()
+        let out = std.bytes.Bytes.new()
+        let _ = c.feed(v, 0, mut out, 1_000_000)
+        let _ = event_end(v, 0, v.len())
+        let _ = openai_usage(v)
+        let _ = anthropic_usage(v)
+        let _: bool = try { let _ = parse_config(v)?; true } catch { ConfigError { msg: _ } => false }
+    }
+}

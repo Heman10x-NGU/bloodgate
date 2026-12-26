@@ -1,0 +1,417 @@
+/// LiteLLM-format YAML config to routing tables, with validation. Pure: `os.environ/NAME`
+/// references are kept as text for the caller to resolve.
+namespace gcore
+
+@derive(Copy, Eq)
+pub enum Provider {
+    OpenAI
+    Anthropic
+}
+
+pub struct Deployment {
+    pub id: u64 = 0
+    pub group: str = ""
+    pub provider: Provider = Provider.OpenAI
+    pub prefix: str = ""
+    pub model: str = ""
+    pub tls: bool = true
+    pub host: str = ""
+    pub port: u16 = 443
+    pub base: str = ""
+    pub host_id: u64 = 0
+    pub key_ref: str = ""
+    pub api_key: str = ""
+    pub weight: u64 = 0
+    pub order: u64 = 0
+    pub rpm: u64 = 0
+    pub tpm: u64 = 0
+    pub timeout_s: u64 = 300
+    pub price: Price = Price {}
+    pub priced: bool = false
+    pub supports_sampling: bool = false
+    pub max_tokens_default: u64 = 4096
+}
+
+pub struct VKey {
+    pub name: str = ""
+    pub hash: [u8; 32] = [0; 32]
+    pub models: Vec<str> = []
+    pub rpm: u64 = 0
+    pub tpm: u64 = 0
+    pub budget_nano: u64 = 0
+    pub offset_nano: u64 = 0
+}
+
+pub struct Fallback {
+    pub from: str = ""
+    pub to: Vec<str> = []
+}
+
+pub struct Host {
+    pub name: str = ""
+    pub port: u16 = 443
+    pub tls: bool = true
+}
+
+pub struct Config {
+    pub deployments: Vec<Deployment> = []
+    pub groups: Vec<str> = []
+    pub group_deps: Vec<Vec<u64>> = []
+    pub hosts: Vec<Host> = []
+    pub keys: Vec<VKey> = []
+    pub key_hashes: Vec<[u8; 32]> = []
+    pub master_ref: str = ""
+    pub num_retries: u64 = 2
+    pub allowed_fails: u64 = 3
+    pub cooldown_s: u64 = 5
+    pub fallbacks: Vec<Fallback> = []
+    pub drop_params: bool = false
+    pub allow_unsupported: bool = false
+    pub listen: str = ""
+    pub warnings: Vec<str> = []
+}
+
+pub struct ConfigError { pub msg: str }
+
+priv fn yfail(msg: str) -> ConfigError { ConfigError { msg: msg.clone() } }
+
+/// The scalar text of `id`, or `.None` for a non-scalar.
+priv fn ytext(y: yaml.Doc, id: yaml.NodeId) -> Option<str> {
+    if !(y.kind(id) is .Scalar) { return .None }
+    y.as_str(id)
+}
+
+/// The text of a scalar, accepting numbers as text.
+priv fn ynum_text(y: yaml.Doc, id: yaml.NodeId) -> str { ytext(y, id) ?? "" }
+
+/// A whole non-negative number. Decimal text like `3.0` is accepted when it is whole.
+priv fn yu64(y: yaml.Doc, id: yaml.NodeId, what: str) -> u64 fails { ConfigError } {
+    if y.as_u64(id) is .Some(v) { return v }
+    let t = ynum_text(y, id)
+    let .Some(p) = parse_pico(t) else { fail yfail("`$what` must be a non-negative number, got `$t`") }
+    p / 1_000_000_000_000
+}
+
+priv fn ybool(y: yaml.Doc, id: yaml.NodeId, what: str) -> bool fails { ConfigError } {
+    let .Some(v) = y.as_bool(id) else { fail yfail("`$what` must be true or false") }
+    v
+}
+
+/// Calls are written with the key and value nodes of each pair in map `m`.
+priv fn pair_key(y: yaml.Doc, m: yaml.NodeId, i: u64) -> str {
+    let .Some(k) = y.at(m, i * 2) else { return "" }
+    ytext(y, k) ?? ""
+}
+
+priv fn pair_val(y: yaml.Doc, m: yaml.NodeId, i: u64) -> Option<yaml.NodeId> { y.at(m, i * 2 + 1) }
+
+/// Keys that change who may call what, or what is checked. Dropping one silently would be unsafe.
+priv fn is_safety_key(k: str) -> bool {
+    k == "guardrails" || k == "callbacks" || k == "success_callback" || k == "failure_callback" ||
+        k == "custom_auth" || k == "enable_jwt_auth" || k == "litellm_jwtauth" || k == "allowed_ips" ||
+        k == "enforced_params" || k == "allowed_routes" || k == "admin_only_routes" || k == "pre_call_checks" ||
+        k == "enforce_user_param" || k == "custom_key_generate" || k == "content_policy_fallbacks" || k == "default_team_settings"
+}
+
+priv fn check_keys(y: yaml.Doc, m: yaml.NodeId, at: str, known: Vec<str>, mut c: Config) fails { ConfigError } {
+    if !(y.kind(m) is .Map) { fail yfail("`$at` must be a mapping") }
+    for i in 0..y.pair_count(m) {
+        let k = pair_key(y, m, i)
+        if known.contains(k) { continue }
+        if is_safety_key(k) {
+            if !c.allow_unsupported {
+                fail yfail("`$at.$k` changes safety behavior and bloodgate does not support it; remove it, or set `bloodgate.allow_unsupported: true` to run without it")
+            }
+            c.warnings.push("unsupported safety setting `$at.$k` is IGNORED (allow_unsupported is set)")
+        } else {
+            c.warnings.push("unknown setting `$at.$k` is ignored")
+        }
+    }
+}
+
+/// Default `(api_base, provider)` for a LiteLLM model prefix, or `.None` when unsupported.
+pub fn prefix_default(prefix: str) -> Option<(str, Provider)> {
+    if prefix == "openai" { return .Some(("https://api.openai.com/v1", .OpenAI)) }
+    if prefix == "groq" { return .Some(("https://api.groq.com/openai/v1", .OpenAI)) }
+    if prefix == "together_ai" { return .Some(("https://api.together.xyz/v1", .OpenAI)) }
+    if prefix == "ollama_chat" || prefix == "ollama" { return .Some(("http://127.0.0.1:11434/v1", .OpenAI)) }
+    if prefix == "hosted_vllm" { return .Some(("", .OpenAI)) }
+    if prefix == "deepseek" { return .Some(("https://api.deepseek.com/v1", .OpenAI)) }
+    if prefix == "openrouter" { return .Some(("https://openrouter.ai/api/v1", .OpenAI)) }
+    if prefix == "mistral" { return .Some(("https://api.mistral.ai/v1", .OpenAI)) }
+    if prefix == "anthropic" { return .Some(("https://api.anthropic.com", .Anthropic)) }
+    // v1 relays Gemini through Google's OpenAI-compatible endpoint (PLAN.md section 7.4, cut 3).
+    if prefix == "gemini" { return .Some(("https://generativelanguage.googleapis.com/v1beta/openai", .OpenAI)) }
+    .None
+}
+
+pub struct Url {
+    pub tls: bool = true
+    pub host: str = ""
+    pub port: u16 = 443
+    pub path: str = ""
+}
+
+/// Parses `http(s)://host[:port][/path]`. The path keeps no trailing slash.
+pub fn parse_url(s: str) -> Option<Url> {
+    let t = s.trim()
+    let tls = t.starts_with("https://")
+    if !tls && !t.starts_with("http://") { return .None }
+    let rest: str = if tls { t[8..].clone() } else { t[7..].clone() }
+    let slash = rest.find("/") ?? rest.len()
+    let hp: str = rest[0..slash].clone()
+    let path: str = rest[slash..].clone()
+    while path.ends_with("/") { path = path[0..path.len() - 1].clone() }
+    if hp.contains("@") || hp.contains("[") || hp.is_empty() { return .None }
+    let colon = hp.find(":") ?? hp.len()
+    let host: str = hp[0..colon].clone()
+    let port: u64 = if colon < hp.len() { std.num.parse_u64(hp[colon + 1..].clone()) ?? 0 } else if tls { 443 } else { 80 }
+    if port == 0 || port > 65535 || host.is_empty() { return .None }
+    .Some(Url { tls, host, port: port.to_u16(), path })
+}
+
+priv fn parse_model_info(y: yaml.Doc, mi: yaml.NodeId, mut d: Deployment, at: str, mut c: Config) fails { ConfigError } {
+    if !(y.kind(mi) is .Map) { fail yfail("`$at.model_info` must be a mapping") }
+    for i in 0..y.pair_count(mi) {
+        let k = pair_key(y, mi, i)
+        let .Some(v) = pair_val(y, mi, i) else { continue }
+        let price_key = k == "input_cost_per_token" || k == "output_cost_per_token" || k == "cache_read_input_token_cost" || k == "cache_creation_input_token_cost"
+        if price_key {
+            let t = ynum_text(y, v)
+            let .Some(p) = parse_pico(t) else { fail yfail("`$at.model_info.$k` is not a decimal price: `$t`") }
+            if k == "input_cost_per_token" { d.price.input = p; d.priced = true }
+            if k == "output_cost_per_token" { d.price.output = p; d.priced = true }
+            if k == "cache_read_input_token_cost" { d.price.cache_read = p }
+            if k == "cache_creation_input_token_cost" { d.price.cache_write = p }
+        } else if k == "supports_sampling" {
+            d.supports_sampling = ybool(y, v, "$at.model_info.supports_sampling")?
+        } else if k == "default_max_tokens" {
+            d.max_tokens_default = yu64(y, v, "$at.model_info.default_max_tokens")?
+        } else if k == "id" || k == "mode" || k == "base_model" || k == "max_tokens" || k == "max_input_tokens" || k == "max_output_tokens" || k == "description" {
+            ()
+        } else {
+            c.warnings.push("unknown setting `$at.model_info.$k` is ignored")
+        }
+    }
+}
+
+priv fn parse_deployment(y: yaml.Doc, e: yaml.NodeId, idx: u64, mut c: Config) -> Deployment fails { ConfigError } {
+    let at = "model_list[$idx]"
+    if !(y.kind(e) is .Map) { fail yfail("`$at` must be a mapping") }
+    check_keys(y, e, at, ["model_name", "litellm_params", "model_info"], mut c)?
+    let .Some(mn) = y.get(e, "model_name") else { fail yfail("`$at.model_name` is missing") }
+    let group = ytext(y, mn) ?? ""
+    if group.is_empty() { fail yfail("`$at.model_name` must be text") }
+    let .Some(lp) = y.get(e, "litellm_params") else { fail yfail("`$at.litellm_params` is missing") }
+    check_keys(y, lp, "$at.litellm_params", ["model", "api_key", "api_base", "weight", "order", "rpm", "tpm", "timeout", "stream_timeout", "max_retries"], mut c)?
+    let .Some(mm) = y.get(lp, "model") else { fail yfail("`$at.litellm_params.model` is missing") }
+    let full = ytext(y, mm) ?? ""
+    let slash = full.find("/") ?? full.len()
+    let prefix: str = if slash < full.len() { full[0..slash].clone() } else { "openai" }
+    let model: str = if slash < full.len() { full[slash + 1..].clone() } else { full.clone() }
+    let .Some(def) = prefix_default(prefix) else { fail yfail("`$at.litellm_params.model`: provider `$prefix/` is not supported by bloodgate v1") }
+    let (base_default, provider) = def
+    let base_text: str = match y.get(lp, "api_base") {
+        .Some(b) => ytext(y, b) ?? "",
+        .None => base_default,
+    }
+    if base_text.is_empty() { fail yfail("`$at.litellm_params.api_base` is required for `$prefix/`") }
+    let .Some(u) = parse_url(base_text) else { fail yfail("`$at.litellm_params.api_base` is not an http or https URL: `$base_text`") }
+    let path = u.path.clone()
+    if (prefix == "ollama_chat" || prefix == "ollama") && !path.ends_with("/v1") { path.push("/v1") }
+    let d = Deployment { id: idx, group, provider, prefix, model: model.clone(), tls: u.tls, host: u.host.clone(), port: u.port, base: path }
+    if y.get(lp, "api_key") is .Some(k) { d.key_ref = ytext(y, k) ?? "" }
+    if y.get(lp, "weight") is .Some(v) { d.weight = yu64(y, v, "$at.litellm_params.weight")? }
+    if y.get(lp, "order") is .Some(v) { d.order = yu64(y, v, "$at.litellm_params.order")? }
+    if y.get(lp, "rpm") is .Some(v) { d.rpm = yu64(y, v, "$at.litellm_params.rpm")? }
+    if y.get(lp, "tpm") is .Some(v) { d.tpm = yu64(y, v, "$at.litellm_params.tpm")? }
+    if y.get(lp, "timeout") is .Some(v) { d.timeout_s = std.num.max(1, yu64(y, v, "$at.litellm_params.timeout")?) }
+    if y.get(e, "model_info") is .Some(mi) { parse_model_info(y, mi, mut d, at, mut c)? }
+    if !d.priced {
+        let bp = builtin_price(model) ?? (builtin_price(full) ?? Price {})
+        let found = builtin_price(model).is_some() || builtin_price(full).is_some()
+        d.price = bp
+        d.priced = found
+    }
+    d
+}
+
+priv fn parse_key(y: yaml.Doc, e: yaml.NodeId, idx: u64, mut c: Config) -> VKey fails { ConfigError } {
+    let at = "bloodgate.keys[$idx]"
+    check_keys(y, e, at, ["name", "hash", "models", "rpm", "tpm", "max_budget", "spend_offset"], mut c)?
+    let .Some(h) = y.get(e, "hash") else { fail yfail("`$at.hash` is missing (store `sha256:<hex>` from `bloodgate keygen`)") }
+    let ht = ytext(y, h) ?? ""
+    let .Some(hash) = parse_key_hash(ht) else { fail yfail("`$at.hash` must be `sha256:` and 64 hex digits") }
+    let k = VKey { name: "key-$idx", hash }
+    if y.get(e, "name") is .Some(n) { k.name = ytext(y, n) ?? k.name.clone() }
+    if y.get(e, "models") is .Some(ms) {
+        if !(y.kind(ms) is .Seq) { fail yfail("`$at.models` must be a list") }
+        for i in 0..y.child_count(ms) {
+            let .Some(m) = y.at(ms, i) else { continue }
+            k.models.push(ytext(y, m) ?? "")
+        }
+    }
+    if y.get(e, "rpm") is .Some(v) { k.rpm = yu64(y, v, "$at.rpm")? }
+    if y.get(e, "tpm") is .Some(v) { k.tpm = yu64(y, v, "$at.tpm")? }
+    if y.get(e, "max_budget") is .Some(v) {
+        let t = ynum_text(y, v)
+        let .Some(n) = parse_nano(t) else { fail yfail("`$at.max_budget` must be a dollar amount") }
+        k.budget_nano = n
+    }
+    if y.get(e, "spend_offset") is .Some(v) {
+        let t = ynum_text(y, v)
+        let .Some(n) = parse_nano(t) else { fail yfail("`$at.spend_offset` must be a dollar amount") }
+        k.offset_nano = n
+    }
+    k
+}
+
+priv fn parse_fallbacks(y: yaml.Doc, f: yaml.NodeId, at: str, mut c: Config) fails { ConfigError } {
+    if !(y.kind(f) is .Seq) { fail yfail("`$at` must be a list") }
+    for i in 0..y.child_count(f) {
+        let .Some(e) = y.at(f, i) else { continue }
+        if !(y.kind(e) is .Map) { fail yfail("`$at[$i]` must map a model to a list of models") }
+        for j in 0..y.pair_count(e) {
+            let from = pair_key(y, e, j)
+            let fb = Fallback { from }
+            let .Some(v) = pair_val(y, e, j) else { continue }
+            if !(y.kind(v) is .Seq) { fail yfail("`$at[$i].${fb.from}` must be a list") }
+            for k in 0..y.child_count(v) {
+                let .Some(t) = y.at(v, k) else { continue }
+                fb.to.push(ytext(y, t) ?? "")
+            }
+            c.fallbacks.push(move fb)
+        }
+    }
+}
+
+/// Parses a LiteLLM-format config. Unknown keys become warnings; unsupported safety keys fail
+/// unless `bloodgate.allow_unsupported` is true.
+pub fn parse_config(src: [u8]) -> Config fails { ConfigError } {
+    let opts = yaml.Options { allow_duplicate_keys: false, max_nodes: 200_000, max_input_bytes: 8_388_608 }
+    let y = yaml.parse_bytes_with(src, opts) catch { yaml.Error { msg, line, .. } => fail yfail("YAML error on line $line: $msg") }
+    let .Some(root) = y.root_id() else { fail yfail("config is empty") }
+    if !(y.kind(root) is .Map) { fail yfail("config must be a mapping") }
+    let c = Config {}
+    // Read `bloodgate.allow_unsupported` first: it decides how other sections are checked.
+    if y.get(root, "bloodgate") is .Some(bg) {
+        if (y.kind(bg) is .Map) && (y.get(bg, "allow_unsupported") is .Some(v)) { c.allow_unsupported = ybool(y, v, "bloodgate.allow_unsupported")? }
+    }
+    check_keys(y, root, "config", ["model_list", "router_settings", "litellm_settings", "general_settings", "bloodgate", "environment_variables"], mut c)?
+    let .Some(ml) = y.get(root, "model_list") else { fail yfail("`model_list` is missing") }
+    if !(y.kind(ml) is .Seq) || y.child_count(ml) == 0 { fail yfail("`model_list` must be a non-empty list") }
+    for i in 0..y.child_count(ml) {
+        let .Some(e) = y.at(ml, i) else { continue }
+        let d = parse_deployment(y, e, i, mut c)?
+        c.deployments.push(move d)
+    }
+    if y.get(root, "router_settings") is .Some(rs) {
+        check_keys(y, rs, "router_settings", ["routing_strategy", "num_retries", "allowed_fails", "cooldown_time", "fallbacks", "timeout", "retry_after", "enable_pre_call_checks"], mut c)?
+        if y.get(rs, "routing_strategy") is .Some(v) {
+            let s = ytext(y, v) ?? ""
+            if s != "simple-shuffle" { c.warnings.push("router_settings.routing_strategy `$s` is not supported; using simple-shuffle") }
+        }
+        if y.get(rs, "num_retries") is .Some(v) { c.num_retries = yu64(y, v, "router_settings.num_retries")? }
+        if y.get(rs, "allowed_fails") is .Some(v) { c.allowed_fails = yu64(y, v, "router_settings.allowed_fails")? }
+        if y.get(rs, "cooldown_time") is .Some(v) { c.cooldown_s = yu64(y, v, "router_settings.cooldown_time")? }
+        if y.get(rs, "fallbacks") is .Some(v) { parse_fallbacks(y, v, "router_settings.fallbacks", mut c)? }
+    }
+    if y.get(root, "litellm_settings") is .Some(ls) {
+        check_keys(y, ls, "litellm_settings", ["drop_params", "fallbacks", "num_retries", "request_timeout", "telemetry", "set_verbose", "json_logs", "cache"], mut c)?
+        if y.get(ls, "drop_params") is .Some(v) { c.drop_params = ybool(y, v, "litellm_settings.drop_params")? }
+        if y.get(ls, "fallbacks") is .Some(v) { parse_fallbacks(y, v, "litellm_settings.fallbacks", mut c)? }
+        if y.get(ls, "num_retries") is .Some(v) { c.num_retries = yu64(y, v, "litellm_settings.num_retries")? }
+        if y.get(ls, "cache") is .Some(v) {
+            if (y.as_bool(v) ?? false) { c.warnings.push("litellm_settings.cache is not supported; responses are not cached") }
+        }
+    }
+    if y.get(root, "general_settings") is .Some(gs) {
+        check_keys(y, gs, "general_settings", ["master_key", "database_url", "store_model_in_db", "disable_spend_logs", "proxy_batch_write_at", "alerting"], mut c)?
+        if y.get(gs, "master_key") is .Some(v) { c.master_ref = ytext(y, v) ?? "" }
+        if y.get(gs, "database_url") is .Some(_) { c.warnings.push("general_settings.database_url is ignored: bloodgate keeps no database; spend is written to stdout") }
+    }
+    if y.get(root, "bloodgate") is .Some(bg) {
+        check_keys(y, bg, "bloodgate", ["keys", "allow_unsupported", "listen"], mut c)?
+        if y.get(bg, "listen") is .Some(v) { c.listen = ytext(y, v) ?? "" }
+        if y.get(bg, "keys") is .Some(ks) {
+            if !(y.kind(ks) is .Seq) { fail yfail("`bloodgate.keys` must be a list") }
+            for i in 0..y.child_count(ks) {
+                let .Some(e) = y.at(ks, i) else { continue }
+                if !(y.kind(e) is .Map) { fail yfail("`bloodgate.keys[$i]` must be a mapping") }
+                let k = parse_key(y, e, i, mut c)?
+                c.keys.push(move k)
+            }
+        }
+    }
+    finish(mut c)?
+    c
+}
+
+/// Builds the group, host, and key tables, and checks references between sections.
+priv fn finish(mut c: Config) fails { ConfigError } {
+    for i in 0..c.deployments.len() {
+        let g = c.deployments[i].group.clone()
+        let gi = loop (j: u64 = 0) {
+            if j == c.groups.len() { break j }
+            if c.groups[j] == g { break j }
+            continue(j + 1)
+        }
+        if gi == c.groups.len() {
+            c.groups.push(g)
+            c.group_deps.push([])
+        }
+        c.group_deps[gi].push(i)
+        let h = c.deployments[i].host.clone()
+        let p = c.deployments[i].port
+        let t = c.deployments[i].tls
+        let hi = loop (j: u64 = 0) {
+            if j == c.hosts.len() { break j }
+            if c.hosts[j].name == h && c.hosts[j].port == p && c.hosts[j].tls == t { break j }
+            continue(j + 1)
+        }
+        if hi == c.hosts.len() { c.hosts.push(Host { name: h, port: p, tls: t }) }
+        c.deployments[i].host_id = hi
+    }
+    for f in c.fallbacks {
+        if !c.groups.contains(f.from) { c.warnings.push("fallback source `${f.from}` is not a model_name") }
+        for t in f.to {
+            if !c.groups.contains(t) { fail yfail("fallback target `$t` is not a model_name in model_list") }
+        }
+    }
+    for k in c.keys {
+        for m in k.models {
+            if !c.groups.contains(m) { fail yfail("key `${k.name}` allows model `$m`, which is not a model_name in model_list") }
+        }
+    }
+    // Sort keys by hash for binary search; reject duplicates.
+    // Insertion sort: key lists are short and this runs once, and it links much less code than
+    // the generic sort.
+    for i in 1..c.keys.len() {
+        let j = i
+        while j > 0 && cmp_hash(c.keys[j - 1].hash, c.keys[j].hash) > 0 {
+            c.keys.swap(j - 1, j)
+            j -= 1
+        }
+    }
+    for i in 0..c.keys.len() {
+        if i > 0 && cmp_hash(c.keys[i - 1].hash, c.keys[i].hash) == 0 { fail yfail("two keys share one hash: `${c.keys[i - 1].name}` and `${c.keys[i].name}`") }
+        c.key_hashes.push(c.keys[i].hash)
+    }
+}
+
+/// The group index of model name `m`.
+pub fn group_of(c: Config, m: str) -> Option<u64> {
+    for i in 0..c.groups.len() { if c.groups[i] == m { return .Some(i) } }
+    .None
+}
+
+/// Whether key `k` may use group name `m`.
+pub fn key_allows(k: VKey, m: str) -> bool {
+    k.models.is_empty() || k.models.contains(m)
+}
+
+/// The fallback groups for `m`, in order.
+pub fn fallbacks_of(c: Config, m: str) -> Vec<str> {
+    for f in c.fallbacks { if f.from == m { return f.to.clone() } }
+    []
+}

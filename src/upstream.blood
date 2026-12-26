@@ -1,0 +1,806 @@
+/// The upstream side of a slot: pick a deployment, connect or reuse, send, read the reply, and
+/// relay it to the client.
+namespace bloodgate
+
+/// Whether endpoint `ep` can be served by provider `p` in this build.
+pub fn compatible(ep: u8, p: gcore.Provider) -> bool {
+    if ep == EP_CHAT { return p == gcore.Provider.OpenAI || p == gcore.Provider.Anthropic }
+    if ep == EP_EMBED || ep == EP_RESPONSES { return p == gcore.Provider.OpenAI }
+    if ep == EP_MESSAGES { return p == gcore.Provider.Anthropic }
+    false
+}
+
+/// Tries the next deployment in the plan, or replies with the last error.
+pub fn next_attempt(mut r: Rx, rt: Rt, st: State, log: std.sync.Channel<str>, i: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let cool = rt.cfg.cooldown_s * SECOND
+    while r.slots[i].at < r.slots[i].plan.len() {
+        let d = r.slots[i].plan[r.slots[i].at]
+        r.slots[i].at += 1
+        let dep = rt.cfg.deployments[d]
+        if !compatible(r.slots[i].ep, dep.provider) {
+            if r.slots[i].last_status == 0 {
+                r.slots[i].last_status = 400
+                r.slots[i].last_why = "no deployment of this model supports this endpoint in this build"
+            }
+            continue
+        }
+        let ds = dep_state(st, d)
+        if !gcore.breaker_allows(ds.breaker, r.now, cool) {
+            r.slots[i].last_status = 503
+            r.slots[i].last_why = "every deployment is cooling down after failures"
+            r.slots[i].last_retry = std.num.max(1, rt.cfg.cooldown_s)
+            continue
+        }
+        if !gcore.admit_rpm(ds.rpm, r.now, dep.rpm) || !gcore.tpm_open(ds.tpm, r.now, dep.tpm) {
+            r.slots[i].last_status = 429
+            r.slots[i].last_why = "every deployment is at its rate limit"
+            r.slots[i].last_retry = 1
+            continue
+        }
+        if r.slots[i].at > 1 { metric(st, M_RETRIES, 1) }
+        if dep.group != rt.cfg.groups[r.slots[i].group] {
+            if r.slots[i].fallbacks_used == 0 { metric(st, M_FALLBACKS, 1) }
+            r.slots[i].fallbacks_used += 1
+        }
+        r.slots[i].dep = d
+        r.slots[i].uretried = false
+        bump(ds.requests, 1)
+        start_upstream(mut r, rt, st, log, i)
+        return
+    }
+    final_error(mut r, rt, st, i)
+}
+
+/// All attempts failed.
+pub fn final_error(mut r: Rx, rt: Rt, st: State, i: u64) needs { std.sys.Net, std.sys.Poll } {
+    let status: u16 = if r.slots[i].last_status == 0 { 502 } else { r.slots[i].last_status }
+    let why = if r.slots[i].last_why.is_empty() { "upstream failed" } else { r.slots[i].last_why.clone() }
+    let ra = r.slots[i].last_retry
+    reply_error(mut r, rt, st, i, status, why, ra)
+}
+
+/// Builds the upstream request for the current deployment into `utx`. Returns an error to show
+/// the client when the request cannot be translated for this deployment, or "".
+pub fn build_request(mut r: Rx, rt: Rt, i: u64) -> str needs { std.sys.Clock } {
+    let d = r.slots[i].dep
+    let dep = rt.cfg.deployments[d]
+    let ep = r.slots[i].ep
+    let xlate = ep == EP_CHAT && dep.provider == gcore.Provider.Anthropic
+    r.slots[i].xmode = if xlate { X_A2O } else { X_NONE }
+    if xlate {
+        let w = std.sys.Clock.wall()
+        r.slots[i].xs = gcore.A2O.new(r.slots[i].ins.model, (w.ns / 1_000_000_000).to_u64(), r.slots[i].ins.include_usage)
+    }
+    let s = r.slots[i]
+    let path: str = if dep.provider == gcore.Provider.Anthropic {
+        "${dep.base}/v1/messages"
+    } else if ep == EP_EMBED {
+        "${dep.base}/embeddings"
+    } else if ep == EP_RESPONSES {
+        "${dep.base}/responses"
+    } else {
+        "${dep.base}/chat/completions"
+    }
+    let body = std.bytes.Bytes.with_capacity(s.body.len() + 64)
+    if xlate {
+        let o = gcore.XOpts { model: dep.model.clone(), default_max: dep.max_tokens_default, drop_params: rt.cfg.drop_params, sampling: dep.supports_sampling, stream: s.ins.stream }
+        match gcore.chat_to_anthropic(s.body.view_of(), o, mut body) {
+            .Ok => {},
+            .Bad { why } => return why,
+        }
+    } else {
+        let add_usage = ep == EP_CHAT && s.ins.stream
+        gcore.rewrite_relay(s.body.view_of(), s.ins, dep.model, add_usage, mut body)
+    }
+    let tx = std.bytes.Bytes.with_capacity(body.len() + 512)
+    tx.push_str("POST $path HTTP/1.1\r\nHost: ${dep.host}")
+    let default_port: u16 = if dep.tls { 443 } else { 80 }
+    if dep.port != default_port {
+        tx.push_byte(':')
+        tx.push_u64(dep.port.to_u64())
+    }
+    tx.push_str("\r\n")
+    if dep.provider == gcore.Provider.Anthropic {
+        if !dep.api_key.is_empty() { tx.push_str("x-api-key: ${dep.api_key}\r\n") }
+        // Translated requests use the version the translation was written for; relayed
+        // /v1/messages requests keep the client's own version and beta headers.
+        let v = if xlate || s.head.anthropic_version.is_empty() { "2023-06-01" } else { s.head.anthropic_version.clone() }
+        tx.push_str("anthropic-version: $v\r\n")
+        if !xlate && !s.head.anthropic_beta.is_empty() { tx.push_str("anthropic-beta: ${s.head.anthropic_beta}\r\n") }
+    } else {
+        if !dep.api_key.is_empty() { tx.push_str("Authorization: Bearer ${dep.api_key}\r\n") }
+        if !s.head.openai_beta.is_empty() { tx.push_str("OpenAI-Beta: ${s.head.openai_beta}\r\n") }
+    }
+    tx.push_str("Content-Type: application/json\r\nAccept-Encoding: identity\r\nUser-Agent: bloodgate/0.1\r\nContent-Length: ")
+    tx.push_u64(body.len())
+    tx.push_str("\r\n\r\n")
+    tx.push_bytes(body)
+    r.slots[i].utx = tx
+    r.slots[i].utx_at = 0
+    ""
+}
+
+/// Resets per-attempt upstream fields.
+priv fn reset_attempt(mut r: Rx, i: u64) {
+    r.slots[i].urx.clear()
+    r.slots[i].dec.clear()
+    r.slots[i].have_head = false
+    r.slots[i].uhead = gcore.RespHead {}
+    r.slots[i].uchunk = gcore.Chunked.new()
+    r.slots[i].ulen_left = 0
+    r.slots[i].body_done = false
+    r.slots[i].got_reply_byte = false
+    r.slots[i].usage = gcore.Usage {}
+    r.slots[i].out_bytes = 0
+}
+
+/// Starts the current attempt on a pooled or new connection.
+pub fn start_upstream(mut r: Rx, rt: Rt, st: State, log: std.sync.Channel<str>, i: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    reset_attempt(mut r, i)
+    let bad = build_request(mut r, rt, i)
+    if !bad.is_empty() {
+        // The client's request cannot be expressed for this provider: no other deployment will
+        // do better with the same body, so answer now.
+        reply_error(mut r, rt, st, i, 400, bad, 0)
+        return
+    }
+    let d = r.slots[i].dep
+    let host = rt.cfg.deployments[d].host_id
+    let tls_on = rt.cfg.deployments[d].tls
+    r.slots[i].utls = tls_on
+    r.slots[i].uhost = host
+    if take_idle(mut r, i, host) {
+        metric(st, M_CONN_REUSED, 1)
+        r.slots[i].ufresh = false
+        r.slots[i].ustate = U_SEND
+        r.slots[i].udeadline = r.now + CONNECT_TIMEOUT
+        flush_up(mut r, rt, st, log, i)
+        return
+    }
+    connect_new(mut r, rt, st, log, i)
+}
+
+priv fn connect_new(mut r: Rx, rt: Rt, st: State, log: std.sync.Channel<str>, i: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let d = r.slots[i].dep
+    let host = rt.cfg.deployments[d].host_id
+    r.turn = r.turn.wrapping_add(1)
+    let ip = host_addr(st.hosts[host], r.turn)
+    if ip == 0 {
+        set(st.hosts[host].refresh, 1)
+        fail_attempt(mut r, rt, st, log, i, 502, 0, "upstream address is not resolved yet", false)
+        return
+    }
+    let addr = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(ip), rt.cfg.deployments[d].port)
+    let started: Option<i32> = try {
+        let c = std.sys.Net.connect_start(addr)?
+        let fd = match move c { .Connected { fd } => std.os.into_raw(move fd), .InProgress { fd } => std.os.into_raw(move fd) }
+        .Some(fd)
+    } catch { std.sys.IoError { .. } => .None }
+    let .Some(fd) = started else {
+        set(st.hosts[host].refresh, 1)
+        fail_attempt(mut r, rt, st, log, i, 502, 0, "could not connect to the upstream", true)
+        return
+    }
+    metric(st, M_CONN_NEW, 1)
+    r.slots[i].ufd = fd
+    r.slots[i].ufresh = true
+    r.slots[i].ustate = U_CONNECT
+    r.slots[i].uint = 0
+    r.slots[i].udeadline = r.now + CONNECT_TIMEOUT
+    uupdate(mut r, i)
+}
+
+/// Recomputes and applies the upstream poll interest of slot `i`.
+pub fn uupdate(mut r: Rx, i: u64) needs { std.sys.Poll } {
+    let us = r.slots[i].ustate
+    let fd = r.slots[i].ufd
+    if fd < 0 { return }
+    let tw = r.slots[i].utls && tls_wants_write(r.links, i)
+    let want: u8 = if us == U_CONNECT || us == U_SEND {
+        IW
+    } else if us == U_SHAKE {
+        if tw { IW } else { IR }
+    } else if us == U_HEAD || us == U_BODY {
+        (if r.slots[i].paused { 0 } else { IR }) | (if tw { IW } else { 0 })
+    } else {
+        0
+    }
+    let tk = tok(K_UP, r.slots[i].ugen, i)
+    let cur = r.slots[i].uint
+    r.slots[i].uint = set_interest(mut r.poll, fd, tk, cur, want)
+}
+
+/// Handles readiness on the upstream socket of slot `i`.
+pub fn on_up(mut r: Rx, rt: Rt, st: State, log: std.sync.Channel<str>, i: u64, ev: std.sys.PollEvent) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let us = r.slots[i].ustate
+    if us == U_CONNECT {
+        let fd = r.slots[i].ufd
+        let f = std.os.from_raw(fd)
+        let ok = try { std.sys.Net.connect_finish(f)?; true } catch { std.sys.IoError { .. } => false }
+        let _ = std.os.into_raw(move f)
+        if !ok {
+            fail_attempt(mut r, rt, st, log, i, 502, 0, "could not connect to the upstream", true)
+            return
+        }
+        if r.slots[i].utls {
+            let d = r.slots[i].dep
+            let host = rt.cfg.deployments[d].host_id
+            let ci = loop (k: u64 = 0) {
+                if k >= r.client_host.len() { break k }
+                if r.client_host[k] == host { break k }
+                continue(k + 1)
+            }
+            let sv = std.sys.Random.bytes(32) ?? std.bytes.of_str("bloodgate-fallback-seed-32-bytes")
+            // The handshake object now owns the socket.
+            if r.slots[i].uint != 0 { std.sys.Poll.deregister(mut r.poll, fd) ?? () }
+            r.slots[i].uint = 0
+            start_tls(mut r.links, i, r.clients[ci], fd, tls.array32(sv), std.sys.Clock.wall())
+            r.slots[i].ustate = U_SHAKE
+            r.slots[i].udeadline = r.now + CONNECT_TIMEOUT
+            shake(mut r, rt, st, log, i)
+        } else {
+            r.slots[i].ustate = U_SEND
+            flush_up(mut r, rt, st, log, i)
+        }
+        return
+    }
+    if us == U_SHAKE {
+        shake(mut r, rt, st, log, i)
+        return
+    }
+    if us == U_SEND {
+        flush_up(mut r, rt, st, log, i)
+        return
+    }
+    if us == U_HEAD || us == U_BODY {
+        if ev.writable && r.slots[i].utls {
+            let io = tls_flush(mut r.links, i)
+            if io.failed {
+                up_broken(mut r, rt, st, log, i, "upstream TLS write failed")
+                return
+            }
+        }
+        if ev.readable || ev.hangup || ev.error { read_up(mut r, rt, st, log, i) }
+        if r.slots[i].ufd >= 0 { uupdate(mut r, i) }
+    }
+}
+
+priv fn shake(mut r: Rx, rt: Rt, st: State, log: std.sync.Channel<str>, i: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    match shake_step(mut r.links, i) {
+        .Waiting { write: _ } => uupdate(mut r, i),
+        .Open => {
+            r.slots[i].ustate = U_SEND
+            flush_up(mut r, rt, st, log, i)
+        },
+        .Failed { why: _ } => {
+            // The TLS layer already closed the socket.
+            r.slots[i].ufd = -1
+            r.slots[i].uint = 0
+            fail_attempt(mut r, rt, st, log, i, 502, 0, "TLS handshake with the upstream failed", true)
+        },
+    }
+}
+
+/// Sends the rest of the upstream request.
+pub fn flush_up(mut r: Rx, rt: Rt, st: State, log: std.sync.Channel<str>, i: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let fd = r.slots[i].ufd
+    let failed = false
+    if r.slots[i].utls {
+        let s = r.slots[i]
+        let rest = std.slice.to_vec(s.utx.view_range(s.utx_at, s.utx.len()))
+        let io = tls_write(mut r.links, i, rest)
+        r.slots[i].utx_at += io.n
+        failed = io.failed || io.ended
+    } else {
+        while r.slots[i].utx_at < r.slots[i].utx.len() {
+            let io = plain_send(fd, r.slots[i].utx, r.slots[i].utx_at)
+            r.slots[i].utx_at += io.n
+            if io.failed { failed = true; break }
+            if io.blocked || io.n == 0 { break }
+        }
+    }
+    if failed {
+        retry_or_fail(mut r, rt, st, log, i, "sending to the upstream failed")
+        return
+    }
+    let tw = r.slots[i].utls && tls_wants_write(r.links, i)
+    if r.slots[i].utx_at >= r.slots[i].utx.len() && !tw {
+        r.slots[i].ustate = U_HEAD
+        r.slots[i].udeadline = r.now + rt.cfg.deployments[r.slots[i].dep].timeout_s * SECOND
+    }
+    uupdate(mut r, i)
+}
+
+/// A pooled connection died before any reply byte: one retry on a fresh connection, without
+/// counting against the breaker. Otherwise this is a normal failed attempt.
+priv fn retry_or_fail(mut r: Rx, rt: Rt, st: State, log: std.sync.Channel<str>, i: u64, why: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    if !r.slots[i].ufresh && !r.slots[i].uretried && !r.slots[i].got_reply_byte {
+        release_upstream(mut r, i, false)
+        r.slots[i].uretried = true
+        reset_attempt(mut r, i)
+        r.slots[i].utx_at = 0
+        connect_new(mut r, rt, st, log, i)
+        return
+    }
+    fail_attempt(mut r, rt, st, log, i, 502, 0, why, true)
+}
+
+/// Reads what the upstream sent and processes it.
+pub fn read_up(mut r: Rx, rt: Rt, st: State, log: std.sync.Channel<str>, i: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    if r.slots[i].ufd < 0 || r.slots[i].paused { return }
+    let us = r.slots[i].ustate
+    if us != U_HEAD && us != U_BODY { return }
+    let io = if r.slots[i].utls { tls_read(mut r.links, i, mut r.slots[i].urx, mut r.scratch, 262_144) } else { plain_recv(r.slots[i].ufd, mut r.slots[i].urx, mut r.scratch, 262_144) }
+    if io.n > 0 {
+        r.slots[i].got_reply_byte = true
+        if r.slots[i].ustate == U_BODY && r.slots[i].ins.stream { r.slots[i].udeadline = r.now + SILENCE_TIMEOUT }
+        process_up(mut r, rt, st, log, i)
+        if r.slots[i].ufd < 0 || r.slots[i].cfd < 0 { return }
+    }
+    if io.failed || io.ended {
+        if r.slots[i].ustate == U_BODY && !r.slots[i].uhead.chunked && !r.slots[i].uhead.has_length && io.ended {
+            // A close-delimited body ends at EOF.
+            r.slots[i].body_done = true
+            r.slots[i].uhead.close = true
+            finish_upstream(mut r, rt, st, log, i)
+            return
+        }
+        if !r.slots[i].committed && !r.slots[i].got_reply_byte {
+            retry_or_fail(mut r, rt, st, log, i, "the upstream closed the connection")
+            return
+        }
+        up_broken(mut r, rt, st, log, i, "the upstream connection ended early")
+    }
+}
+
+/// Parses the reply head and decodes body bytes.
+pub fn process_up(mut r: Rx, rt: Rt, st: State, log: std.sync.Channel<str>, i: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    while !r.slots[i].have_head {
+        let parsed = gcore.parse_response(r.slots[i].urx.view_of())
+        match parsed {
+            .Partial => return,
+            .Bad { why } => {
+                fail_attempt(mut r, rt, st, log, i, 502, 0, "the upstream sent a malformed reply: $why", true)
+                return
+            },
+            .Done { head } => {
+                r.slots[i].urx.consume(head.head_len)
+                if head.status >= 100 && head.status < 200 { continue }
+                let status = head.status
+                let ra = head.retry_after
+                let encoded = head.encoded
+                r.slots[i].ulen_left = head.length
+                r.slots[i].uhead = head
+                r.slots[i].have_head = true
+                r.slots[i].ustate = U_BODY
+                if encoded {
+                    fail_attempt(mut r, rt, st, log, i, 502, 0, "the upstream sent a compressed body", true)
+                    return
+                }
+                if status == 408 || status == 429 || status >= 500 {
+                    fail_attempt(mut r, rt, st, log, i, status, ra, "the upstream returned $status", true)
+                    return
+                }
+                if status == 401 || status == 403 {
+                    let ds = dep_state(st, r.slots[i].dep)
+                    gcore.breaker_open_for(ds.breaker, r.now, rt.cfg.cooldown_s * SECOND)
+                }
+                let silence = if r.slots[i].ins.stream { SILENCE_TIMEOUT } else { rt.cfg.deployments[r.slots[i].dep].timeout_s * SECOND }
+                r.slots[i].udeadline = r.now + silence
+            },
+        }
+    }
+    // Body bytes: decode into `dec`.
+    if r.slots[i].uhead.chunked {
+        let c = r.slots[i].uchunk
+        let fed = c.feed(r.slots[i].urx.view_of(), 0, mut r.slots[i].dec, MAX_RESPONSE)
+        r.slots[i].uchunk = c
+        match fed {
+            .More => r.slots[i].urx.clear(),
+            .Done { used } => {
+                r.slots[i].urx.consume(used)
+                r.slots[i].body_done = true
+            },
+            .Bad { why: _ } => {
+                up_broken(mut r, rt, st, log, i, "the upstream sent a malformed body")
+                return
+            },
+        }
+    } else if r.slots[i].uhead.has_length {
+        let take = std.num.min(r.slots[i].ulen_left, r.slots[i].urx.len())
+        if take > 0 {
+            let s = r.slots[i]
+            let part = std.slice.to_vec(s.urx.view_range(0, take))
+            r.slots[i].dec.push_bytes(part)
+            r.slots[i].urx.consume(take)
+            r.slots[i].ulen_left -= take
+        }
+        if r.slots[i].ulen_left == 0 { r.slots[i].body_done = true }
+    } else {
+        let s = r.slots[i]
+        let part = std.slice.to_vec(s.urx.view_of())
+        r.slots[i].dec.push_bytes(part)
+        r.slots[i].urx.clear()
+    }
+    let streaming = r.slots[i].ins.stream && r.slots[i].uhead.status < 300 && r.slots[i].uhead.event_stream
+    if streaming {
+        relay_events(mut r, rt, st, log, i)
+        if r.slots[i].ufd < 0 || r.slots[i].cfd < 0 { return }
+    } else if r.slots[i].dec.len() > MAX_RESPONSE {
+        up_broken(mut r, rt, st, log, i, "the upstream reply is too large")
+        return
+    }
+    if r.slots[i].body_done { finish_upstream(mut r, rt, st, log, i) }
+}
+
+/// Whether the JSON object in `data` has a top-level `error` key.
+priv fn is_error_event(data: [u8]) -> bool {
+    try {
+        let c = std.json.Cursor.new(data)
+        (c.opt_field("error")?).is_some()
+    } catch { std.json.Bad { .. } => false }
+}
+
+/// Forwards each complete SSE event in `dec`. The first data event is the commit point: before
+/// it, an error event fails over to the next deployment.
+pub fn relay_events(mut r: Rx, rt: Rt, st: State, log: std.sync.Channel<str>, i: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let anthropic = rt.cfg.deployments[r.slots[i].dep].provider == gcore.Provider.Anthropic
+    let want_usage = r.slots[i].ins.include_usage
+    let at: u64 = 0
+    let n = r.slots[i].dec.len()
+    let out = std.bytes.Bytes.new()
+    while at < n {
+        let s = r.slots[i]
+        let e = gcore.event_end(s.dec.view_of(), at, n)
+        if e == gcore.INCOMPLETE { break }
+        let ev = std.slice.to_vec(s.dec.view_range(at, e))
+        at = e
+        let (ds, de) = gcore.field_range(ev, 0, ev.len(), "data")
+        let forward = true
+        if de > ds {
+            let data = std.slice.to_vec(ev[ds..de])
+            if anthropic {
+                let (es, ee) = gcore.field_range(ev, 0, ev.len(), "event")
+                let ename = std.text.from_utf8_slice(ev[es..ee]) ?? ""
+                if ename == "message_start" || ename == "message_delta" {
+                    r.slots[i].usage = gcore.merge_usage(r.slots[i].usage, gcore.anthropic_usage(data))
+                }
+                if !r.slots[i].committed && (ename == "error" || is_error_event(data)) {
+                    fail_attempt(mut r, rt, st, log, i, 502, 0, "the upstream streamed an error before any content", true)
+                    return
+                }
+            } else {
+                if gcore.has_usage_object(data, 0, data.len()) {
+                    let u = gcore.openai_usage(data)
+                    if u.seen { r.slots[i].usage = u }
+                    if !want_usage && gcore.choices_empty(data) { forward = false }
+                }
+                if !r.slots[i].committed && is_error_event(data) {
+                    fail_attempt(mut r, rt, st, log, i, 502, 0, "the upstream streamed an error before any content", true)
+                    return
+                }
+            }
+        }
+        if !forward { continue }
+        if r.slots[i].xmode == X_A2O {
+            // Comments and keep-alives carry no data and nothing to translate.
+            if de <= ds { continue }
+            let (es, ee) = gcore.field_range(ev, 0, ev.len(), "event")
+            let ename = std.text.from_utf8_slice(ev[es..ee]) ?? ""
+            let tx = std.bytes.Bytes.new()
+            match r.slots[i].xs.event(ename, ev[ds..de], mut tx) {
+                .Fail { why } => {
+                    if !r.slots[i].committed {
+                        fail_attempt(mut r, rt, st, log, i, 502, 0, why, true)
+                    } else {
+                        flush_out(mut r, rt, st, log, i, out)
+                        if r.slots[i].cfd >= 0 { up_broken(mut r, rt, st, log, i, why) }
+                    }
+                    return
+                },
+                _ => {},
+            }
+            if tx.len() == 0 { continue }
+            if !r.slots[i].committed { commit_stream(mut r, rt, st, i) }
+            gcore.push_chunk(mut out, tx.view_of())
+            r.slots[i].out_bytes += tx.len()
+            continue
+        }
+        if !r.slots[i].committed { commit_stream(mut r, rt, st, i) }
+        gcore.push_chunk(mut out, ev)
+        r.slots[i].out_bytes += ev.len()
+    }
+    r.slots[i].dec.consume(at)
+    flush_out(mut r, rt, st, log, i, out)
+}
+
+/// Queues relayed bytes for the client and writes what the socket takes now.
+priv fn flush_out(mut r: Rx, rt: Rt, st: State, log: std.sync.Channel<str>, i: u64, out: std.bytes.Bytes) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    if out.len() == 0 { return }
+    r.slots[i].ctx.push_bytes(out)
+    if !flush_client(mut r, i) {
+        client_gone(mut r, rt, st, log, i)
+        return
+    }
+    if r.slots[i].ctx.len() > TX_HIGH { r.slots[i].paused = true }
+    cupdate(mut r, i)
+}
+
+/// Sends the response head of a stream: the client is now committed to this deployment.
+pub fn commit_stream(mut r: Rx, rt: Rt, st: State, i: u64) {
+    r.slots[i].committed = true
+    if r.slots[i].cstate == C_WAIT { r.slots[i].cstate = C_RELAY }
+    metric(st, M_STREAMS, 1)
+    metric(st, M_OPEN_STREAMS, 1)
+    let tx = std.bytes.Bytes.with_capacity(256)
+    tx.push_str("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\n")
+    push_route_headers(mut tx, r, rt, i)
+    tx.push_str("\r\n")
+    r.slots[i].ctx.push_bytes(tx)
+}
+
+priv fn push_route_headers(mut tx: std.bytes.Bytes, r: Rx, rt: Rt, i: u64) {
+    let s = r.slots[i]
+    tx.push_str("x-litellm-model-id: ")
+    tx.push_u64(s.dep)
+    tx.push_str("\r\nx-litellm-attempted-fallbacks: ")
+    tx.push_u64(s.fallbacks_used)
+    tx.push_str("\r\n")
+    let rid = s.uhead.request_id.clone()
+    if !rid.is_empty() && rid.len() <= 128 && safe_header(rid) { tx.push_str("x-request-id: $rid\r\n") }
+    if s.close_after { tx.push_str("Connection: close\r\n") }
+}
+
+priv fn safe_header(v: str) -> bool {
+    let b = std.bytes.of_str(v)
+    for c in b { if !gcore.is_tchar(c) && c != ':' && c != '/' && c != '=' { return false } }
+    true
+}
+
+/// The upstream body ended cleanly.
+pub fn finish_upstream(mut r: Rx, rt: Rt, st: State, log: std.sync.Channel<str>, i: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let status = r.slots[i].uhead.status
+    let ds = dep_state(st, r.slots[i].dep)
+    if status < 300 { gcore.breaker_ok(ds.breaker) }
+    let streaming = r.slots[i].ins.stream && status < 300 && r.slots[i].uhead.event_stream
+    if streaming && r.slots[i].xmode == X_A2O && !r.slots[i].xs.done {
+        // A translated stream must end with message_stop; anything else is a cut answer.
+        up_broken(mut r, rt, st, log, i, "the upstream stream ended before message_stop")
+        return
+    }
+    if streaming {
+        if !r.slots[i].committed { commit_stream(mut r, rt, st, i) }
+        gcore.push_last_chunk(mut r.slots[i].ctx)
+        drop_by(st.metrics[M_OPEN_STREAMS], 1)
+    } else {
+        if status < 300 {
+            let s = r.slots[i]
+            // Anthropic and the Responses API both name their counts input_tokens and output_tokens.
+            let named = rt.cfg.deployments[s.dep].provider == gcore.Provider.Anthropic || s.ep == EP_RESPONSES
+            let u = if named { gcore.anthropic_usage(s.dec.view_of()) } else { gcore.openai_usage(s.dec.view_of()) }
+            r.slots[i].usage = u
+        }
+        if r.slots[i].xmode == X_A2O {
+            let body = std.bytes.Bytes.with_capacity(r.slots[i].dec.len() + 256)
+            if status < 300 {
+                let w = std.sys.Clock.wall()
+                match gcore.anthropic_reply_to_chat(r.slots[i].dec.view_of(), r.slots[i].ins.model, (w.ns / 1_000_000_000).to_u64(), mut body) {
+                    .Ok => {},
+                    .Bad { why } => {
+                        fail_attempt(mut r, rt, st, log, i, 502, 0, why, true)
+                        return
+                    },
+                }
+            } else {
+                gcore.anthropic_error_to_openai(r.slots[i].dec.view_of(), status, mut body)
+            }
+            r.slots[i].dec = body
+        }
+        r.slots[i].out_bytes = r.slots[i].dec.len()
+        let s = r.slots[i]
+        let tx = std.bytes.Bytes.with_capacity(s.dec.len() + 256)
+        tx.push_str("HTTP/1.1 ")
+        tx.push_u64(status.to_u64())
+        tx.push_byte(' ')
+        tx.push_str(reason(status))
+        tx.push_str("\r\nContent-Type: application/json\r\nContent-Length: ")
+        tx.push_u64(s.dec.len())
+        tx.push_str("\r\n")
+        push_route_headers(mut tx, r, rt, i)
+        tx.push_str("\r\n")
+        tx.push_bytes(s.dec.view_of())
+        r.slots[i].ctx.push_bytes(tx)
+        r.slots[i].committed = true
+    }
+    record_spend(mut r, rt, st, log, i, status)
+    let reusable = !r.slots[i].uhead.close && r.slots[i].urx.len() == 0 && !is_draining(st)
+    release_upstream(mut r, i, reusable)
+    end_exchange(mut r, rt, st, i)
+}
+
+/// The attempt failed before the commit point: close it and try the next deployment.
+pub fn fail_attempt(mut r: Rx, rt: Rt, st: State, log: std.sync.Channel<str>, i: u64, status: u16, retry_after: u64, why: str, count: bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    release_upstream(mut r, i, false)
+    let ds = dep_state(st, r.slots[i].dep)
+    if count {
+        bump(ds.failures, 1)
+        if status == 429 || status >= 500 || status == 408 {
+            gcore.breaker_fail(ds.breaker, r.now, rt.cfg.allowed_fails, rt.cfg.cooldown_s * SECOND)
+        }
+        if retry_after > 0 { gcore.breaker_open_for(ds.breaker, r.now, std.num.min(retry_after, 60) * SECOND) }
+    }
+    r.slots[i].last_status = status
+    r.slots[i].last_retry = retry_after
+    r.slots[i].last_why = why.clone()
+    if r.slots[i].cfd < 0 { return }
+    next_attempt(mut r, rt, st, log, i)
+}
+
+/// The upstream broke. Before the commit point this is a failed attempt; after it, the client
+/// gets an error event and the connection closes without the final chunk, so a cut answer can't
+/// pass for a complete one.
+pub fn up_broken(mut r: Rx, rt: Rt, st: State, log: std.sync.Channel<str>, i: u64, why: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    if !r.slots[i].committed {
+        fail_attempt(mut r, rt, st, log, i, 502, 0, why, true)
+        return
+    }
+    metric(st, M_BROKEN, 1)
+    drop_by(st.metrics[M_OPEN_STREAMS], 1)
+    let body = error_body(r.slots[i].ep, 502, why)
+    let ev: str = if r.slots[i].ep == EP_MESSAGES { "event: error\ndata: $body\n\n" } else { "data: $body\n\n" }
+    gcore.push_chunk(mut r.slots[i].ctx, std.bytes.of_str(ev))
+    record_spend(mut r, rt, st, log, i, 502)
+    release_upstream(mut r, i, false)
+    r.slots[i].close_after = true
+    r.slots[i].cstate = C_CLOSING
+    r.active -= 1
+    end_inflight(mut r, st, i)
+    r.slots[i].cdeadline = r.now + CLOSE_TIMEOUT
+    if !flush_client(mut r, i) || r.slots[i].ctx.len() == 0 {
+        close_slot(mut r, st, i)
+        return
+    }
+    cupdate(mut r, i)
+}
+
+/// An upstream deadline passed.
+pub fn up_timeout(mut r: Rx, rt: Rt, st: State, log: std.sync.Channel<str>, i: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    if r.slots[i].committed {
+        up_broken(mut r, rt, st, log, i, "the upstream went silent")
+        return
+    }
+    fail_attempt(mut r, rt, st, log, i, 504, 0, "the upstream timed out", true)
+}
+
+/// Closes the upstream socket of slot `i`, or parks it in the idle pool when `reusable`.
+pub fn release_upstream(mut r: Rx, i: u64, reusable: bool) needs { std.sys.Net, std.sys.Poll } {
+    let fd = r.slots[i].ufd
+    if fd < 0 {
+        r.slots[i].ustate = U_NONE
+        return
+    }
+    let tls_on = r.slots[i].utls
+    let parked = false
+    if reusable && r.idle.len() < IDLE_POOL_MAX + r.ifree.len() {
+        let j = r.ifree.pop() ?? r.idle.len()
+        if j == r.idle.len() {
+            r.idle.push(Idle { fd: -1, host: 0, tls: false, since: 0, gen: 0, live: false })
+            r.ilinks.push(Link.Empty)
+        }
+        let g = r.idle[j].gen.wrapping_add(1)
+        r.idle[j] = Idle { fd, host: r.slots[i].uhost, tls: tls_on, since: r.now, gen: g, live: true }
+        if tls_on { move_link(mut r.links, i, mut r.ilinks, j) }
+        let iv = set_interest(mut r.poll, fd, tok(K_IDLE, g, j), r.slots[i].uint, IR)
+        if iv == 0 {
+            drop_idle(mut r, j)
+        }
+        parked = true
+    }
+    if !parked {
+        if r.slots[i].uint != 0 { std.sys.Poll.deregister(mut r.poll, fd) ?? () }
+        if tls_on { close_at(mut r.links, i) } else { close_raw(fd) }
+    }
+    r.slots[i].ufd = -1
+    r.slots[i].uint = 0
+    r.slots[i].ustate = U_NONE
+    r.slots[i].udeadline = 0
+    r.slots[i].ugen = r.slots[i].ugen.wrapping_add(1)
+}
+
+/// Takes a live idle connection to `host` for slot `i`.
+pub fn take_idle(mut r: Rx, i: u64, host: u64) -> bool needs { std.sys.Net } {
+    let n = r.idle.len()
+    for k in 0..n {
+        let j = n - 1 - k
+        if !r.idle[j].live || r.idle[j].host != host { continue }
+        r.idle[j].live = false
+        r.ifree.push(j)
+        let fd = r.idle[j].fd
+        r.slots[i].ugen = r.slots[i].ugen.wrapping_add(1)
+        r.slots[i].ufd = fd
+        r.slots[i].utls = r.idle[j].tls
+        if r.idle[j].tls { move_link(mut r.ilinks, j, mut r.links, i) }
+        // Still registered for reads under the idle token; switch it to this slot.
+        r.slots[i].uint = IR
+        return true
+    }
+    false
+}
+
+/// Closes idle connection `j`.
+pub fn drop_idle(mut r: Rx, j: u64) needs { std.sys.Net, std.sys.Poll } {
+    if !r.idle[j].live { return }
+    r.idle[j].live = false
+    let fd = r.idle[j].fd
+    std.sys.Poll.deregister(mut r.poll, fd) ?? ()
+    if r.idle[j].tls { close_at(mut r.ilinks, j) } else { close_raw(fd) }
+    r.ifree.push(j)
+}
+
+/// Records spend and writes one JSON line for the finished exchange.
+pub fn record_spend(mut r: Rx, rt: Rt, st: State, log: std.sync.Channel<str>, i: u64, status: u16) needs { std.sys.Clock } {
+    let s = r.slots[i]
+    let dep = rt.cfg.deployments[s.dep]
+    let u = s.usage
+    let estimated = !u.seen && s.out_bytes > 0
+    if estimated {
+        u.output = s.out_bytes / 4
+        u.input = s.body.len() / 4
+        metric(st, M_ESTIMATED, 1)
+    }
+    if !dep.priced { metric(st, M_UNPRICED, 1) }
+    let nano = gcore.pico_to_nano(gcore.cost_pico(dep.price, u))
+    key_spend_add(st, s.key, nano)
+    let ds = dep_state(st, s.dep)
+    bump(ds.spend_nano, nano)
+    bump(ds.input, u.input + u.cache_read + u.cache_write)
+    bump(ds.output, u.output)
+    let toks = u.input + u.cache_read + u.cache_write + u.output
+    gcore.charge_tpm(ds.tpm, r.now, dep.tpm, toks)
+    if s.key >= 0 {
+        let k = s.key.to_u64()
+        gcore.charge_tpm(st.keys[k].tpm, r.now, rt.cfg.keys[k].tpm, toks)
+        bump(st.keys[k].requests, 1)
+    } else {
+        bump(st.master.requests, 1)
+    }
+    let line = std.bytes.Bytes.with_capacity(320)
+    line.push_str("{\"ts_ms\":")
+    let w = std.sys.Clock.wall()
+    line.push_i64(w.ns / 1_000_000)
+    line.push_str(",\"key\":")
+    let kname: str = if s.key >= 0 { rt.cfg.keys[s.key.to_u64()].name.clone() } else { "master" }
+    gcore.push_json_str(mut line, kname)
+    line.push_str(",\"model\":")
+    gcore.push_json_str(mut line, s.ins.model)
+    line.push_str(",\"deployment\":")
+    line.push_u64(s.dep)
+    line.push_str(",\"upstream_model\":")
+    gcore.push_json_str(mut line, dep.model)
+    line.push_str(",\"status\":")
+    line.push_u64(status.to_u64())
+    line.push_str(",\"stream\":")
+    line.push_str(if s.ins.stream { "true" } else { "false" })
+    line.push_str(",\"input_tokens\":")
+    line.push_u64(u.input)
+    line.push_str(",\"output_tokens\":")
+    line.push_u64(u.output)
+    line.push_str(",\"cache_read_tokens\":")
+    line.push_u64(u.cache_read)
+    line.push_str(",\"cache_write_tokens\":")
+    line.push_u64(u.cache_write)
+    line.push_str(",\"cost_usd\":\"")
+    gcore.push_dollars(mut line, nano)
+    line.push_str("\",\"priced\":")
+    line.push_str(if dep.priced { "true" } else { "false" })
+    line.push_str(",\"estimated\":")
+    line.push_str(if estimated { "true" } else { "false" })
+    line.push_str(",\"ms\":")
+    line.push_u64((r.now - s.started) / 1_000_000)
+    line.push_str("}\n")
+    let text = line.to_str() ?? ""
+    match log.try_send(text) {
+        .Ok(_) => (),
+        .Err(_) => metric(st, M_LOG_DROPPED, 1),
+    }
+}
